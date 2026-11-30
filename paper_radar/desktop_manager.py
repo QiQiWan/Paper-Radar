@@ -370,7 +370,7 @@ def main():
     controller = Controller()
     root = tk.Tk()
     root.title(f"Paper-Radar {__version__} · 运行管理")
-    root.geometry("680x365")
+    root.geometry('680x365')
     root.minsize(560, 330)
     root.configure(bg="#f5f8fb")
 
@@ -466,7 +466,7 @@ def main():
         log_visible[0] = not log_visible[0]
         if log_visible[0]:
             log_frame.pack(fill="both", expand=True, pady=(7, 0))
-            root.geometry("680x610")
+            root.geometry('680x610')
         else:
             log_frame.pack_forget()
             root.geometry("680x365")
