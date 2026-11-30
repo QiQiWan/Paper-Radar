@@ -29,6 +29,7 @@ from .desktop_paths import (
     legacy_user_data_dir,
     migrate_legacy_user_data,
 )
+from .storage_layout import INSTALL_ROOT
 
 PORTS = tuple(range(8765, 8777))
 
@@ -110,6 +111,13 @@ def backend_command(port: int):
         "--port",
         str(port),
     ]
+
+
+def backend_working_directory(data_dir: Path) -> Path:
+    """Keep source imports resolvable while storing user data elsewhere."""
+    if getattr(sys, "frozen", False):
+        return Path(data_dir)
+    return INSTALL_ROOT
 
 
 def read_log(path: Path, max_bytes: int = 6500):
@@ -250,7 +258,7 @@ class Controller:
                 stderr=subprocess.STDOUT,
                 close_fds=True,
                 creationflags=flags,
-                cwd=str(self.data_dir),
+                cwd=str(backend_working_directory(self.data_dir)),
                 env=child_env,
                 start_new_session=os.name != "nt",
             )

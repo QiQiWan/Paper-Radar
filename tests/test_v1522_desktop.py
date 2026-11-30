@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 import threading
 import time
@@ -15,7 +16,8 @@ from paper_radar.desktop_paths import (
     migrate_legacy_user_data,
     user_data_dir,
 )
-from paper_radar.desktop_manager import read_log, run_background
+from paper_radar.desktop_manager import backend_working_directory, read_log, run_background
+from paper_radar.storage_layout import INSTALL_ROOT
 
 
 def test_windows_documents_home_is_default_for_local_documents(tmp_path, monkeypatch):
@@ -162,6 +164,13 @@ def test_workspace_migration_refuses_to_merge_existing_data(tmp_path, monkeypatc
 
     assert migrate_legacy_user_data(legacy, preferred) is False
     assert (preferred / "settings.json").read_text(encoding="utf-8") == '{"other": true}'
+
+
+def test_source_service_keeps_import_root_separate_from_user_data(tmp_path, monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert backend_working_directory(tmp_path) == INSTALL_ROOT
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert backend_working_directory(tmp_path) == tmp_path
 
 
 def test_log_tail_decodes_legacy_cp936_chinese(tmp_path):
