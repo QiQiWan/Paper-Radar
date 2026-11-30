@@ -690,8 +690,8 @@ def main():
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.after(20, drain_ui_queue)
-    root.after(300, do_start)
-    root.after(500, tick)
+    root.after(300,do_start)
+    root.after(500,tick)
     root.mainloop()
     return 0
 
