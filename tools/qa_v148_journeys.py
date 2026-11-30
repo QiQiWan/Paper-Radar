@@ -366,7 +366,7 @@ def run(out_dir:Path,browser_path=None):
                     page.locator('#runResearch').click()
                     confirm=page.locator('dialog.pr-dialog')
                     confirm.wait_for(state='visible')
-                    confirm.locator('.pr-dialog-button.primary').click()
+                    confirm.locator('.pr-dialog-button.primary:visible').click()
                     expect(page.locator('#jobState')).to_contain_text('任务 #3',timeout=18000)
                     with auth_db(portal.auth_path) as db:
                         count=db.execute('SELECT COUNT(*) FROM portal_jobs WHERE account_id=?',(user['id'],)).fetchone()[0]

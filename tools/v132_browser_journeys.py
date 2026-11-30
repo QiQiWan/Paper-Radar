@@ -132,7 +132,7 @@ def run(*,out_dir:Path,papers=1000,browser_path=None):
                         page.locator('#triageSkip').click()
                         confirm=page.locator('dialog.pr-dialog')
                         confirm.wait_for(state='visible')
-                        confirm.locator('.pr-dialog-button.primary').click()
+                        confirm.locator('.pr-dialog-button.primary:visible').click()
                     page.locator('#paperFilter').select_option('skipped')
                     page.locator('#paperList article.paper').first.wait_for(state='visible')
                     return 'skipped papers remain recoverable'
