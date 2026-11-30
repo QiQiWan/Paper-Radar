@@ -8,18 +8,21 @@ only processes started by *this* controller can be stopped from it.
 from __future__ import annotations
 import json
 import os
+import queue
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
+from threading import Thread
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 from .desktop_identity import read_or_create_secret, instance_fingerprint
 import webbrowser
 from . import __app_id__, __version__
 from .core import APP_ROOT
-from .desktop_paths import ensure_data_dir
+from .desktop_paths import (ensure_data_dir, legacy_user_data_dir,
+                            migrate_legacy_user_data)
 
 PORTS = tuple(range(8765, 8777))
 
@@ -88,12 +91,26 @@ def backend_command(port: int):
 
 
 def read_log(path: Path, max_bytes=6500):
-    """Tail only a bounded amount of local text; never follow symlinks."""
-    if path.is_symlink() or not path.is_file():return ''
-    with path.open('rb') as file:
-        file.seek(0,2)
-        file.seek(max(0,file.tell()-max_bytes))
-        return file.read(max_bytes).decode('utf-8',errors='replace')[-4500:]
+    """Tail a bounded log and decode both current UTF-8 and older CP936 logs."""
+    if path.is_symlink() or not path.is_file():
+        return ""
+    with path.open("rb") as file:
+        file.seek(0, 2)
+        file.seek(max(0, file.tell() - max_bytes))
+        raw = file.read(max_bytes)
+    if not raw:
+        return ""
+    # The tail may begin in the middle of a UTF-8 character. Drop at most the
+    # first three bytes before deciding that this is an older CP936 log.
+    for offset in range(min(4, len(raw))):
+        try:
+            return raw[offset:].decode("utf-8-sig")
+        except UnicodeDecodeError:
+            continue
+    try:
+        return raw.decode("gb18030")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
 
 
 def doctor():
@@ -108,91 +125,122 @@ def doctor():
 
 
 class Controller:
-    def __init__(self, data_dir: Path=APP_ROOT):
-        self.data_dir=ensure_data_dir(data_dir)
-        # Frozen app's user data dir; inject the same identity into child via
-        # APP_ROOT, which is derived independently by the backend.
-        self.secret=read_or_create_secret(self.data_dir/'data')
-        self.instance_id=instance_fingerprint(self.secret)
-        self.process: subprocess.Popen | None=None
-        self.port: int | None=None
-        self.log=self.data_dir/'logs'/'desktop_server.log'
-        self.log.parent.mkdir(parents=True,exist_ok=True)
+    def __init__(self, data_dir: Path = APP_ROOT):
+        preferred = Path(data_dir).expanduser().resolve()
+        self.preferred_data_dir = preferred
+        self.legacy_data_dir: Path | None = None
+
+        # v1.52.1 and earlier stored Windows desktop data in LOCALAPPDATA.
+        # Keep that workspace active until start() can copy it safely in a
+        # background thread. Explicit path overrides always take precedence.
+        if (os.name == "nt" and not os.environ.get("PAPER_RADAR_USER_HOME")
+                and preferred == Path(APP_ROOT).resolve()):
+            legacy = legacy_user_data_dir()
+            try:
+                legacy_has_data = legacy != preferred and legacy.is_dir() and any(legacy.iterdir())
+                preferred_is_empty = (
+                    not preferred.exists()
+                    or (preferred.is_dir() and not any(preferred.iterdir()))
+                )
+            except OSError:
+                legacy_has_data = False
+                preferred_is_empty = False
+            if legacy_has_data and preferred_is_empty:
+                self.legacy_data_dir = legacy
+                data_dir = legacy
+
+        self.data_dir = ensure_data_dir(data_dir)
+        self.secret = read_or_create_secret(self.data_dir / "data")
+        self.instance_id = instance_fingerprint(self.secret)
+        self.process: subprocess.Popen | None = None
+        self.port: int | None = None
+        self.log = self.data_dir / "logs" / "desktop_server.log"
+        self.log.parent.mkdir(parents=True, exist_ok=True)
 
     def start(self):
-        active=find_service(self.instance_id)
+        active = find_service(self.instance_id)
         if active:
-            self.port=active['port']
-            if active.get('version') != __version__:
-                return {'state':'error','port':self.port,
-                    'message':'发现仍在运行的旧版本服务。请先在旧版工作台安全停止服务，再启动本版本。'}
-            return {'state':'attached','port':self.port, 'version':active['version']}
-        port=free_port()
-        if port is None:return {'state':'error','message':'本机 8765—8776 端口均不可用'}
-        flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
-        with self.log.open('a',encoding='utf-8') as output:
-            self.process=subprocess.Popen(backend_command(port),stdin=subprocess.DEVNULL,
-                 stdout=output,stderr=subprocess.STDOUT,close_fds=True,
-                 creationflags=flags,cwd=str(self.data_dir),
-                 start_new_session=os.name!='nt')
-        self.port=port
-        return {'state':'starting','port':port}
+            self.port = active["port"]
+            if active.get("version") != __version__:
+                return {
+                    "state": "error",
+                    "port": self.port,
+                    "message": "发现仍在运行的旧版本服务。请先在旧版工作台安全停止服务，再启动本版本。",
+                }
+            return {"state": "attached", "port": self.port, "version": active["version"]}
+
+        if self.legacy_data_dir is not None:
+            # Copying a workspace can take time (especially when PDFs exist).
+            # start() is called by the GUI's background worker, so the window
+            # remains responsive throughout this migration.
+            migrated = migrate_legacy_user_data(
+                self.legacy_data_dir, self.preferred_data_dir
+            )
+            if migrated:
+                self.data_dir = ensure_data_dir(self.preferred_data_dir)
+                self.secret = read_or_create_secret(self.data_dir / "data")
+                self.instance_id = instance_fingerprint(self.secret)
+                self.log = self.data_dir / "logs" / "desktop_server.log"
+                self.log.parent.mkdir(parents=True, exist_ok=True)
+                self.legacy_data_dir = None
+                with self.log.open("a", encoding="utf-8", newline="\n") as log:
+                    log.write(
+                        "[Paper-Radar] 已将旧版个人数据复制到 Windows 文档目录。"
+                        "原目录保留，可在确认新版本数据完整后自行清理。\n"
+                    )
+
+        port = free_port()
+        if port is None:
+            return {"state": "error", "message": "本机 8765—8776 端口均不可用"}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        child_env = os.environ.copy()
+        # The child writes directly to desktop_server.log. Pin both the Python
+        # runtime and standard streams to UTF-8 so Chinese diagnostics survive
+        # Windows' legacy console code pages.
+        child_env["PAPER_RADAR_USER_HOME"] = str(self.data_dir)
+        child_env["PYTHONUTF8"] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8:backslashreplace"
+        with self.log.open("a", encoding="utf-8", newline="\n") as output:
+            self.process = subprocess.Popen(
+                backend_command(port),
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                creationflags=flags,
+                cwd=str(self.data_dir),
+                env=child_env,
+                start_new_session=os.name != "nt",
+            )
+        self.port = port
+        return {"state": "starting", "port": port}
 
     def status(self):
-        if self.process is not None and self.process.poll() is not None:
-            code=self.process.returncode
-            self.process=None
-            return {'state':'stopped','exit_code':code, 'port':self.port}
-        if self.port is not None:
-            online=read_health(self.port)
-            if online:return {'state':'running',**online, 'owned':self.process is not None}
-        online=find_service(self.instance_id)
-        if online:
-            self.port=online['port']
-            return {'state':'running',**online, 'owned':False}
-        return {'state':'starting' if self.process else 'stopped','port':self.port}
+        if self.process is not None and self.process.pdef run_background(action, callback, *, dispatch=None):
+    """Run blocking desktop work off the Tk event loop.
 
-    def stop(self):
-        info=self.status()
-        if info.get('state')!='running' and self.process is None:
-            return False
-        # The same user may reopen the manager while the service still runs.
-        # Prefer an authenticated graceful shutdown, which refuses busy jobs.
-        if self.port is not None and info.get('state')=='running':
-            try:
-                req=Request(f'http://127.0.0.1:{self.port}/api/desktop/stop',
-                    data=b'{}',headers={'X-Desktop-Supervision-Key':self.secret,
-                    'Content-Type':'application/json'},method='POST')
-                with urlopen(req,timeout=2) as response:
-                    if response.status!=200:return False
-            except (OSError,ValueError,TimeoutError,HTTPError):
-                return False
-            if self.process:
-                try:self.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:return False
-            old_port=self.port
-            self.process=None
-            self.port=None
-            # Do not claim a restart while the old socket is still bound.
-            for _ in range(30):
-                if read_health(old_port) is None:break
-                time.sleep(.1)
-            return read_health(old_port) is None
-        if self.process is not None and self.process.poll() is None:
-            # When an incomplete startup cannot accept HTTP yet, only the
-            # exact process created by this manager can be terminated.
-            self.process.terminate()
-            try:self.process.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self.process.kill();self.process.wait(timeout=4)
-            self.process=None;self.port=None
-            return True
-        return False
+    dispatch receives a zero-argument callback; the GUI passes root.after(0, ...).
+    This small boundary also makes the threading behavior independently testable.
+    """
+    if dispatch is None:
+        dispatch = lambda fn: fn()
 
-    def open_browser(self):
-        status=self.status()
-        if status.get('state')!='running':return False
-        return bool(webbrowser.open(f'http://127.0.0.1:{status["port"]}/'))
+    def worker():
+        try:
+            result = action()
+            error = None
+        except Exception as exc:
+            result = None
+            error = exc
+        try:
+            dispatch(lambda: callback(result, error))
+        except Exception:
+            # The user may have closed the manager while the worker was running.
+            pass
+
+    thread = Thread(target=worker, daemon=True)
+    thread.start()
+    return thread
 
 
 def main():
@@ -200,131 +248,285 @@ def main():
         import tkinter as tk
         from tkinter import ttk, messagebox
     except ImportError:
-        print('当前系统缺少图形组件 Tcl/Tk；请使用平台原生安装包。',file=sys.stderr)
+        print("当前系统缺少图形组件 Tcl/Tk；请使用平台原生安装包。", file=sys.stderr)
         return 2
-    controller=Controller()
-    root=tk.Tk()
-    root.title(f'Paper-Radar {__version__} · 运行管理')
-    # Ordinary users see service status and one primary action. Operational
-    # details remain available without occupying most of the window.
-    root.geometry('680x365')
-    root.minsize(560,330)
-    root.configure(bg='#f5f8fb')
-    style=ttk.Style(root)
-    try:style.theme_use('clam')
-    except tk.TclError:pass
-    style.configure('TFrame',background='#f5f8fb')
-    style.configure('TLabel',background='#f5f8fb',foreground='#19384a',font=('Arial',10))
-    style.configure('TButton',padding=(13,9),background='#e9f1f5',foreground='#19384a',font=('Arial',10))
-    style.map('TButton',background=[('active','#d8e7ed')])
-    style.configure('Primary.TButton',padding=(16,10),background='#0d6178',foreground='#ffffff',font=('Arial',11,'bold'))
-    style.map('Primary.TButton',background=[('active','#0e7890')],foreground=[('active','#ffffff')])
-    frame=ttk.Frame(root,padding=25);frame.pack(fill='both',expand=True)
-    ttk.Label(frame,text='Paper-Radar',font=('Arial',19,'bold')).pack(anchor='w')
-    ttk.Label(frame,text='本地科研工作台',font=('Arial',10)).pack(anchor='w',pady=(2,14))
-    state=tk.StringVar(value='正在检查服务…')
-    ttk.Label(frame,textvariable=state,font=('Arial',11,'bold')).pack(anchor='w',pady=(0,11))
-    def do_start():
-        result=controller.start()
-        if result['state']=='error':messagebox.showerror('启动失败',result['message'])
-        update()
-    def do_stop():
-        if not controller.stop():messagebox.showinfo('运行管理','服务仍在运行。可能有任务正在处理，请查看日志。')
-        update()
-    def do_restart():
-        if controller.status().get('state')=='running' and not controller.stop():
-            messagebox.showinfo('运行管理','当前任务可能仍在运行，暂时无法重启。')
-            return
-        do_start()
-    buttons=ttk.Frame(frame);buttons.pack(fill='x',pady=(0,14))
-    ttk.Button(buttons,text='打开研究工作台',style='Primary.TButton',command=lambda: controller.open_browser() or
-               messagebox.showinfo('服务未就绪','请先启动服务，状态显示为运行正常后再打开。')).pack(side='left',padx=(0,12))
-    ttk.Button(buttons,text='启动',command=do_start).pack(side='left',padx=(0,6))
-    ttk.Button(buttons,text='重启',command=do_restart).pack(side='left',padx=(0,6))
-    ttk.Button(buttons,text='停止',command=do_stop).pack(side='left')
-    ttk.Button(buttons,text='使用教程',command=lambda:webbrowser.open(
-        f'http://127.0.0.1:{controller.port}/guide/quickstart') if controller.status().get('state')=='running'
-        else messagebox.showinfo('使用教程','请先启动服务，随后即可打开教程。')).pack(side='left',padx=(8,0))
-    operation=tk.StringVar(value='正在检查科研任务…')
-    ttk.Label(frame,textvariable=operation,wraplength=620).pack(anchor='w',pady=(0,8))
-    progress_value=tk.DoubleVar(value=0)
-    style.configure('Horizontal.TProgressbar',background='#0d6178',troughcolor='#e2eaf0')
-    bar=ttk.Progressbar(frame,mode='determinate',maximum=100,variable=progress_value)
-    bar.pack(fill='x',pady=(0,14))
-    # A compact pair of disclosure controls replaces the permanent log pane.
-    controls=ttk.Frame(frame);controls.pack(fill='x',pady=(0,7))
-    detail_visible=[False]; log_visible=[False]
-    details=tk.StringVar(value='')
-    path_label=ttk.Label(frame,textvariable=details,wraplength=610)
-    log_frame=ttk.Frame(frame)
-    log_heading=ttk.Label(log_frame,text='最近运行日志',font=('Arial',11,'bold'))
-    log_heading.pack(anchor='w',pady=(0,7))
-    scroll=ttk.Frame(log_frame);scroll.pack(fill='both',expand=True)
-    textbox=tk.Text(scroll,height=11,wrap='word',font=('Courier New',10),state='disabled',
-                    bg='#ffffff',fg='#213c4b',relief='flat',borderwidth=0,
-                    highlightthickness=1,highlightbackground='#d7e2e9',padx=10,pady=9)
-    scrollbar=ttk.Scrollbar(scroll,command=textbox.yview)
+
+    controller = Controller()
+    root = tk.Tk()
+    root.title(f"Paper-Radar {__version__} · 运行管理")
+    root.geometry("680x365")
+    root.minsize(560, 330)
+    root.configure(bg="#f5f8fb")
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style.configure("TFrame", background="#f5f8fb")
+    style.configure("TLabel", background="#f5f8fb", foreground="#19384a", font=("Arial", 10))
+    style.configure("TButton", padding=(13, 9), background="#e9f1f5",
+                    foreground="#19384a", font=("Arial", 10))
+    style.map("TButton", background=[("active", "#d8e7ed")])
+    style.configure("Primary.TButton", padding=(16, 10), background="#0d6178",
+                    foreground="#ffffff", font=("Arial", 11, "bold"))
+    style.map("Primary.TButton", background=[("active", "#0e7890")],
+              foreground=[("active", "#ffffff")])
+
+    frame = ttk.Frame(root, padding=25)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Paper-Radar", font=("Arial", 19, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="本地科研工作台", font=("Arial", 10)).pack(anchor="w", pady=(2, 14))
+    state = tk.StringVar(value="正在检查服务…")
+    ttk.Label(frame, textvariable=state, font=("Arial", 11, "bold")).pack(anchor="w", pady=(0, 11))
+
+    buttons = ttk.Frame(frame)
+    buttons.pack(fill="x", pady=(0, 14))
+    open_button = ttk.Button(buttons, text="打开研究工作台", style="Primary.TButton")
+    open_button.pack(side="left", padx=(0, 12))
+    start_button = ttk.Button(buttons, text="启动")
+    start_button.pack(side="left", padx=(0, 6))
+    restart_button = ttk.Button(buttons, text="重启")
+    restart_button.pack(side="left", padx=(0, 6))
+    stop_button = ttk.Button(buttons, text="停止")
+    stop_button.pack(side="left")
+    guide_button = ttk.Button(buttons, text="使用教程")
+    guide_button.pack(side="left", padx=(8, 0))
+    action_buttons = [open_button, start_button, restart_button, stop_button, guide_button]
+
+    operation = tk.StringVar(value="正在检查科研任务…")
+    ttk.Label(frame, textvariable=operation, wraplength=620).pack(anchor="w", pady=(0, 8))
+    progress_value = tk.DoubleVar(value=0)
+    style.configure("Horizontal.TProgressbar", background="#0d6178", troughcolor="#e2eaf0")
+    bar = ttk.Progressbar(frame, mode="determinate", maximum=100, variable=progress_value)
+    bar.pack(fill="x", pady=(0, 14))
+
+    controls = ttk.Frame(frame)
+    controls.pack(fill="x", pady=(0, 7))
+    detail_visible = [False]
+    log_visible = [False]
+    details = tk.StringVar(value="")
+    path_label = ttk.Label(frame, textvariable=details, wraplength=610)
+    log_frame = ttk.Frame(frame)
+    ttk.Label(log_frame, text="最近运行日志", font=("Arial", 11, "bold")).pack(anchor="w", pady=(0, 7))
+    scroll = ttk.Frame(log_frame)
+    scroll.pack(fill="both", expand=True)
+    textbox = tk.Text(
+        scroll, height=11, wrap="word", font=("Courier New", 10), state="disabled",
+        bg="#ffffff", fg="#213c4b", relief="flat", borderwidth=0,
+        highlightthickness=1, highlightbackground="#d7e2e9", padx=10, pady=9,
+    )
+    scrollbar = ttk.Scrollbar(scroll, command=textbox.yview)
     textbox.configure(yscrollcommand=scrollbar.set)
-    textbox.pack(side='left',fill='both',expand=True)
-    scrollbar.pack(side='right',fill='y')
+    textbox.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+
     def toggle_logs():
-        log_visible[0]=not log_visible[0]
+        log_visible[0] = not log_visible[0]
         if log_visible[0]:
-            log_frame.pack(fill='both',expand=True,pady=(7,0))
-            root.geometry('680x610')
+            log_frame.pack(fill="both", expand=True, pady=(7, 0))
+            root.geometry("680x610")
         else:
             log_frame.pack_forget()
-            root.geometry('680x365')
-        log_button.configure(text='收起日志' if log_visible[0] else '查看运行日志')
+            root.geometry("680x365")
+        log_button.configure(text="收起日志" if log_visible[0] else "查看运行日志")
+
     def toggle_data():
-        detail_visible[0]=not detail_visible[0]
-        if detail_visible[0]:path_label.pack(fill='x',anchor='w',pady=(5,0))
-        else:path_label.pack_forget()
-        data_button.configure(text='收起存储位置' if detail_visible[0] else '查看数据位置')
-    log_button=ttk.Button(controls,text='查看运行日志',command=toggle_logs)
-    log_button.pack(side='left',padx=(0,8))
-    data_button=ttk.Button(controls,text='查看数据位置',command=toggle_data)
-    data_button.pack(side='left')
-    last_log=''
-    auto_open=[True]
+        detail_visible[0] = not detail_visible[0]
+        if detail_visible[0]:
+            path_label.pack(fill="x", anchor="w", pady=(5, 0))
+        else:
+            path_label.pack_forget()
+        data_button.configure(text="收起存储位置" if detail_visible[0] else "查看数据位置")
+
+    log_button = ttk.Button(controls, text="查看运行日志", command=toggle_logs)
+    log_button.pack(side="left", padx=(0, 8))
+    data_button = ttk.Button(controls, text="查看数据位置", command=toggle_data)
+    data_button.pack(side="left")
+
+    closed = [False]
+    ui_queue: queue.Queue = queue.Queue()
+
+    def post_ui(callback):
+        if not closed[0]:
+            ui_queue.put(callback)
+
+    def drain_ui_queue():
+        if closed[0]:
+            return
+        while True:
+            try:
+                callback = ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except tk.TclError:
+                pass
+        root.after(40, drain_ui_queue)
+
+    action_running = [False]
+    poll_running = [False]
+    auto_open = [True]
+    last_log = ""
+
+    def set_action_buttons(enabled):
+        for button in action_buttons:
+            button.configure(state="normal" if enabled else "disabled")
+
+    def run_action(label, action, on_complete=None):
+        if action_running[0] or closed[0]:
+            return
+        action_running[0] = True
+        set_action_buttons(False)
+        state.set(f"● {label}")
+        operation.set(label)
+
+        def completed(result, error):
+            if closed[0]:
+                return
+            action_running[0] = False
+            set_action_buttons(True)
+            if error is not None:
+                messagebox.showerror("操作失败", str(error))
+            elif on_complete is not None:
+                on_complete(result)
+            update()
+
+        run_background(action, completed, dispatch=post_ui)
+
+    def on_started(result):
+        if result and result.get("state") == "error":
+            messagebox.showerror("启动失败", result.get("message", "未知启动错误"))
+
+    def do_start():
+        run_action("正在启动本地服务…", controller.start, on_started)
+
+    def do_stop():
+        def complete(stopped):
+            if not stopped:
+                messagebox.showinfo(
+                    "运行管理",
+                    "服务仍在运行。可能有科研任务正在处理，或服务未能及时响应；请查看日志。",
+                )
+        run_action("正在安全停止服务…", controller.stop, complete)
+
+    def do_restart():
+        def restart():
+            info = controller.status()
+            if info.get("state") in ("running", "starting") or controller.process is not None:
+                if not controller.stop():
+                    return {"state": "blocked", "message": "当前任务可能仍在运行，暂时无法重启。"}
+            return controller.start()
+
+        def complete(result):
+            if result and result.get("state") == "error":
+                messagebox.showerror("重启失败", result.get("message", "未知错误"))
+            elif result and result.get("state") == "blocked":
+                messagebox.showinfo("运行管理", result.get("message", "当前无法重启。"))
+        run_action("正在重启本地服务…", restart, complete)
+
+    def do_open():
+        def complete(opened):
+            if not opened:
+                messagebox.showinfo("运行管理", "服务尚未就绪，请等待状态显示运行正常。")
+        run_action("正在打开研究工作台…", controller.open_browser, complete)
+
+    def do_guide():
+        def open_guide():
+            info = controller.status()
+            if info.get("state") != "running":
+                return False
+            return bool(webbrowser.open(
+                f'http://127.0.0.1:{info["port"]}/guide/quickstart'
+            ))
+        def complete(opened):
+            if not opened:
+                messagebox.showinfo("使用教程", "请先启动本地服务，随后即可打开教程。")
+        run_action("正在打开使用教程…", open_guide, complete)
+
+    open_button.configure(command=do_open)
+    start_button.configure(command=do_start)
+    restart_button.configure(command=do_restart)
+    stop_button.configure(command=do_stop)
+    guide_button.configure(command=do_guide)
+
     def update():
         nonlocal last_log
-        info=controller.status()
-        names={'running':'运行正常','starting':'正在启动','stopped':'未运行'}
-        state.set(f'● {names.get(info["state"],info["state"])}   '
-                  f'端口：{info.get("port") or "—"}   版本：{info.get("version",__version__)}'
-                  +('（由其他窗口管理）' if info['state']=='running' and not info.get('owned') else ''))
-        details.set(f'个人数据目录：{controller.data_dir}\n运行日志：{controller.log}')
-        if info['state']=='running':
-            if auto_open[0]:
-                auto_open[0]=False
-                # Double-click should land the user in the actual workspace.
-                controller.open_browser()
-            running=read_runtime(info['port'])
-            if running:
-                phase=running['phase'] or running['job'] or '空闲'
-                progress_value.set(running['progress_percent'] if running['busy'] else 0)
-                operation.set(('科研任务执行中' if running['busy'] else '科研任务空闲')+
-                              (f' · 进度 {running["progress_percent"]:.0f}%' if running['busy'] else '')+
-                              f' · 当前阶段：{phase} · 最近任务：{running["last_run_state"] or "无"}')
-            else:operation.set('服务正在运行；详细任务状态暂不可用')
-        else:
-            progress_value.set(0)
-            operation.set('本地科研服务未启动')
-        value=read_log(controller.log)
-        if value != last_log:
-            textbox.config(state='normal');textbox.delete('1.0','end')
-            textbox.insert('1.0',value or '暂无日志，点击“启动服务”开始使用。')
-            textbox.see('end');textbox.config(state='disabled');last_log=value
+        if poll_running[0] or closed[0]:
+            return
+        poll_running[0] = True
+
+        def collect():
+            info = controller.status()
+            runtime = read_runtime(info["port"]) if info.get("state") == "running" and info.get("port") else {}
+            return info, runtime, read_log(controller.log)
+
+        def apply_snapshot(result, error):
+            nonlocal last_log
+            poll_running[0] = False
+            if closed[0]:
+                return
+            if error is not None:
+                if not action_running[0]:
+                    state.set("● 状态读取失败")
+                    operation.set(f"无法读取运行状态：{error}")
+                return
+
+            info, running, value = result
+            names = {"running": "运行正常", "starting": "正在启动", "stopped": "未运行"}
+            if not action_running[0]:
+                state.set(
+                    f'● {names.get(info["state"], info["state"])}   '
+                    f'端口：{info.get("port") or "—"}   版本：{info.get("version", __version__)}'
+                    + ("（由其他窗口管理）" if info["state"] == "running" and not info.get("owned") else "")
+                )
+            details.set(f"个人数据目录：{controller.data_dir}\n运行日志：{controller.log}")
+
+            if info["state"] == "running":
+                if auto_open[0]:
+                    auto_open[0] = False
+                    url = f'http://127.0.0.1:{info["port"]}/'
+                    Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+                if running:
+                    phase = running["phase"] or running["job"] or "空闲"
+                    progress_value.set(running["progress_percent"] if running["busy"] else 0)
+                    if not action_running[0]:
+                        operation.set(
+                            ("科研任务执行中" if running["busy"] else "科研任务空闲")
+                            + (f' · 进度 {running["progress_percent"]:.0f}%' if running["busy"] else "")
+                            + f' · 当前阶段：{phase} · 最近任务：{running["last_run_state"] or "无"}'
+                        )
+                else:
+                    progress_value.set(0)
+                    if not action_running[0]:
+                        operation.set("服务正在运行；详细任务状态暂不可用")
+            else:
+                progress_value.set(0)
+                if not action_running[0]:
+                    operation.set("本地科研服务未启动")
+
+            if value != last_log:
+                textbox.configure(state="normal")
+                textbox.delete("1.0", "end")
+                textbox.insert("1.0", value or "暂无日志，点击“启动”开始使用。")
+                textbox.see("end")
+                textbox.configure(state="disabled")
+                last_log = value
+
+        run_background(collect, apply_snapshot, dispatch=post_ui)
+
     def tick():
-        update();root.after(2000,tick)
+        update()
+        if not closed[0]:
+            root.after(2000, tick)
+
     def on_close():
-        # Closing the manager leaves research tasks untouched. The next
-        # manager instance can safely attach and stop its own local service.
-        # The server's idle timeout still handles abandoned instances.
+        closed[0] = True
         root.destroy()
-    root.protocol('WM_DELETE_WINDOW',on_close)
-    root.after(300,do_start)
-    root.after(500,tick)
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.after(20, drain_ui_queue)
+    root.after(300, do_start)
+    root.after(500, tick)
     root.mainloop()
     return 0
