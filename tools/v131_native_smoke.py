@@ -53,6 +53,33 @@ def startup_wait_seconds(system: str | None = None, machine: str | None = None) 
     return 75 if system == 'Darwin' and machine in ('x86_64', 'i386') else 40
 
 
+def _get_with_retry(url, *, timeout=8, attempts=2):
+    """Retry idempotent localhost GET probes after transient cold-start delays.
+
+    Frozen Windows executables can become healthy before their first SQLite
+    library query finishes. The old two-second HTTP client timeout treated
+    that first-query delay as a failed installer. Keep the route/API checks,
+    but allow a bounded response window and one retry.
+    """
+    if type(timeout) not in (int, float) or timeout <= 0:
+        raise ValueError('Probe timeout must be positive')
+    if type(attempts) is not int or not 1 <= attempts <= 3:
+        raise ValueError('Probe attempts must be between one and three')
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            return _get(url, timeout=timeout)
+        except (OSError, TimeoutError) as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.25 * (attempt + 1))
+    path = urlsplit(url).path or '/'
+    raise TimeoutError(
+        f'Local endpoint {path} did not respond within {timeout}s '
+        f'after {attempts} attempt(s)'
+    ) from last_error
+
+
 def _start_and_probe(binary,env,log,*,max_wait=40):
     port=_port()
     started=time.perf_counter()
@@ -83,12 +110,18 @@ def _start_and_probe(binary,env,log,*,max_wait=40):
                 f'(exit_code={process.poll()}, last_health={health!r}, port={port}). '
                 f'Frozen stdout/stderr tail: {tail!r}')
         startup_ms=(time.perf_counter()-started)*1000
-        status,html=_get(f'http://127.0.0.1:{port}/app/library')
+        status,html=_get_with_retry(
+            f'http://127.0.0.1:{port}/app/library',timeout=8,attempts=2)
         if status!=200 or b'Paper-Radar' not in html:
-            raise RuntimeError('Frozen HTML workspace route failed')
-        status,data=_get(f'http://127.0.0.1:{port}/api/papers?limit=2')
-        if status!=200 or not isinstance(json.loads(data).get('papers'),list):
-            raise RuntimeError('Frozen papers API failed')
+            raise RuntimeError(f'Frozen HTML workspace route failed (HTTP {status})')
+        status,data=_get_with_retry(
+            f'http://127.0.0.1:{port}/api/papers?limit=2',timeout=15,attempts=2)
+        try:
+            paper_payload=json.loads(data)
+        except (TypeError,ValueError) as exc:
+            raise RuntimeError('Frozen papers API returned invalid JSON') from exc
+        if status!=200 or not isinstance(paper_payload.get('papers'),list):
+            raise RuntimeError(f'Frozen papers API failed (HTTP {status})')
         return round(startup_ms,2)
     finally:
         if process.poll() is None:
