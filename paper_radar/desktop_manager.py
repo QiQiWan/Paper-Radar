@@ -122,15 +122,19 @@ def read_log(path: Path, max_bytes: int = 6500):
     if not raw:
         return ""
     # A bounded tail can start in the middle of a UTF-8 character.
+    decoded = None
     for offset in range(min(4, len(raw))):
         try:
-            return raw[offset:].decode("utf-8-sig")
+            decoded = raw[offset:].decode("utf-8-sig")
+            break
         except UnicodeDecodeError:
             continue
-    try:
-        return raw.decode("gb18030")
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="replace")
+    if decoded is None:
+        try:
+            decoded = raw.decode("gb18030")
+        except UnicodeDecodeError:
+            decoded = raw.decode("utf-8", errors="replace")
+    return decoded[-4500:]
 
 
 def doctor():
@@ -569,7 +573,7 @@ def main():
         def complete(opened):
             if not opened:
                 messagebox.showinfo("运行管理", "服务尚未就绪，请等待状态显示运行正常。")
-        run_action("正在打开研究工作台…", controller.open_browser, complete)
+        run_action("正在打开研究工作台…", lambda: controller.open_browser(), complete)
 
     def do_guide():
         def open_guide():
