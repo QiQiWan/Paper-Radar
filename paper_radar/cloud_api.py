@@ -226,7 +226,7 @@ def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeou
     try:
         if isinstance(raw,dict) and isinstance(raw.get('error'),dict):
             error_type=str(raw['error'].get('type') or raw['error'].get('code') or '').lower()
-            if 'auth' in error_type:
+            if 'auth' in error_type or 'invalid_api_key' in error_type or 'unauthorized' in error_type:
                 raise ModelServiceError('MODEL_AUTH','服务商返回认证失败。请检查当前 API Key。')
             if 'permission' in error_type:
                 raise ModelServiceError('MODEL_PERMISSION','服务商拒绝当前账号或模型的访问权限。')

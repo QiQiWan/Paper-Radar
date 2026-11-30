@@ -90,7 +90,7 @@ class FakeResponse(BytesIO):
 def test_provider_error_body_on_http_200_is_not_misreported_as_empty_text():
     cfg = {**DEFAULTS, "api_provider": "DeepSeek", "api_model": "deepseek-flash"}
     body = json.dumps({
-        "error": {"type": "authentication_error", "message": "credential rejected"}
+        "error": {"type": "invalid_request_error", "code": "invalid_api_key", "message": "credential rejected"}
     }).encode()
     with patch("paper_radar.cloud_api.request.urlopen", return_value=FakeResponse(body)):
         with pytest.raises(ModelServiceError) as error:
@@ -129,13 +129,14 @@ def test_all_frontend_pages_use_shared_in_page_dialog_assets():
 def test_frontend_scripts_do_not_call_native_browser_prompts():
     scripts = (
         "app.js", "portal.js", "reading_links.js", "review.js",
-        "trace_workbench.js", "dialogs.js",
+        "trace_workbench.js",
     )
     native = re.compile(r"\bwindow\.(?:alert|confirm|prompt)\s*\(|(?<![.\w])(?:alert|confirm|prompt)\s*\(")
     for name in scripts:
         body = (STATIC / name).read_text("utf-8")
         assert not native.search(body), name
     dialogs = (STATIC / "dialogs.js").read_text("utf-8")
+    assert not re.search(r"\bwindow\.(?:alert|confirm|prompt)\s*\(", dialogs)
     for api in ("confirm:", "alert:", "prompt:", "copyText:"):
         assert api in dialogs
 
