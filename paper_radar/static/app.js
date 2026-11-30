@@ -154,14 +154,17 @@ function renderUpdate(status){
   const bannerVisible=available && latestUpdateTag!==snoozedUpdateTag;
   $('updateBanner').hidden=!bannerVisible;
   $('updateBannerTitle').textContent=available?`发现 Paper-Radar v${status.latest_version}`:'版本状态';
+  const nativePackage=status.update_method==='native_package_manual';
   $('updateBannerText').textContent=status.can_install===false
-    ?'当前为安装版。请查看官方发布记录，下载对应平台的安装包完成升级。'
+    ?(nativePackage
+      ?'当前为安装版。请查看官方发布记录，下载对应平台的安装包完成升级。'
+      :'当前源码版未启用签名自动升级，请查看官方发布记录和源码升级说明。')
     :'确认更新后，系统会等待科研任务结束，安全安装并重启本地工作台。';
   $('installUpdate').hidden=!bannerVisible || status.can_install===false;
   $('installUpdateSettings').hidden=!bannerVisible || status.can_install===false;
   $('snoozeUpdate').hidden=!bannerVisible;
   $('dismissUpdate').hidden=!bannerVisible;
-  $('updateReleaseLink').textContent=status.can_install===false?'下载官方安装包':'查看发布说明';
+  $('updateReleaseLink').textContent=nativePackage?'下载官方安装包':'查看发布记录';
   $('updateReleaseLink').href=safeLink(status.release_url||status.releases_url||'');
   const summary=status.checking?'正在后台检查 GitHub Release…':
     status.state==='available'?'发现新版本 v'+status.latest_version+(status.dismissed?'（本版本提醒已关闭）':''):

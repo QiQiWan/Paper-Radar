@@ -1,9 +1,9 @@
 # Copyright (c) 2026 @EatRice. SPDX-License-Identifier: MIT
-"""Fail-safe local configuration I/O for synced folders and Windows cloud files.
+"""Safe local configuration I/O for synced folders and Windows cloud files.
 
-A file that exists can nevertheless be unreadable (Windows OneDrive placeholders,
-sharing violations, invalid Win32 handles).  Degraded reads never alter it, and
-writes refuse to replace a missing/corrupt/unreadable primary after a failed read.
+A missing primary settings file is initialized with validated defaults, even
+when an older database or .bak file exists. A present but unreadable file is
+preserved; its fallback remains read-only until the primary is repaired.
 """
 from __future__ import annotations
 
@@ -126,6 +126,7 @@ def _safe_degraded_settings(value: dict) -> dict:
 
 
 def load_config(path: Path, defaults: dict, validator):
+    """Read settings or create a new default primary when it is absent."""
     path = Path(path)
     with _IO_LOCK:
         if not _present(path):
@@ -209,12 +210,10 @@ def save_config_json(path: Path, settings: dict) -> None:
 
 
 def initialize_fresh_workspace(path: Path, defaults: dict, validator) -> bool:
-    """Persist defaults only on a provably empty first installation.
+    """Persist defaults before SQLite initialization in a clean workspace.
 
-    Starting the HTTP dashboard creates the SQLite database. Without a
-    persisted settings.json, a later refresh sees that database and treats
-    the configuration as temporarily lost. This guards clean installation
-    without weakening the existing protection for pre-existing research data.
+    Existing workspaces are handled by load_config: if settings.json is absent,
+    it creates a new default primary and leaves any old .bak untouched.
     """
     path=Path(path)
     root=path.parent
