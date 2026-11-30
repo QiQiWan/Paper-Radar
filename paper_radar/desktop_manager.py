@@ -25,6 +25,7 @@ from .core import APP_ROOT
 from .desktop_identity import instance_fingerprint, read_or_create_secret
 from .desktop_paths import (
     ensure_data_dir,
+    is_bootstrap_only_workspace,
     legacy_user_data_dir,
     migrate_legacy_user_data,
 )
@@ -176,10 +177,10 @@ class Controller:
                     and legacy.is_dir()
                     and any(legacy.iterdir())
                 )
-                preferred_is_empty = (
-                    not preferred.exists()
-                    or (preferred.is_dir() and not any(preferred.iterdir()))
-                )
+                # --doctor may have created the new workspace's supervision
+                # key before the first GUI launch. That generated key alone
+                # must not prevent migration of the user's old research data.
+                preferred_is_empty = is_bootstrap_only_workspace(preferred)
             except OSError:
                 legacy_has_data = False
                 preferred_is_empty = False

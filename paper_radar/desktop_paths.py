@@ -196,6 +196,51 @@ def _file_lock_is_held(path: Path) -> bool:
     return False
 
 
+def is_bootstrap_only_workspace(root: Path) -> bool:
+    """True only when a workspace contains no user data, at most its generated key."""
+    root = Path(root)
+    try:
+        if not os.path.lexists(root):
+            return True
+        if root.is_symlink() or not root.is_dir():
+            return False
+        for item in root.rglob("*"):
+            if item.is_symlink():
+                return False
+            if item.is_dir():
+                continue
+            relative = item.relative_to(root).parts
+            if relative != ("data", ".desktop_supervision.key"):
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _remove_bootstrap_workspace(root: Path) -> bool:
+    """Remove only the known generated key and empty folders after validation."""
+    root = Path(root)
+    if not is_bootstrap_only_workspace(root):
+        return False
+    if not root.exists():
+        return True
+    try:
+        entries = sorted(root.rglob("*"), key=lambda item: len(item.parts), reverse=True)
+        for item in entries:
+            if item.is_symlink():
+                return False
+            if item.is_file():
+                if item.relative_to(root).parts != ("data", ".desktop_supervision.key"):
+                    return False
+                item.unlink()
+            elif item.is_dir():
+                item.rmdir()
+        root.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def _file_manifest(root: Path) -> dict[str, tuple[int, str]]:
     result: dict[str, tuple[int, str]] = {}
     for item in root.rglob("*"):
@@ -248,10 +293,8 @@ def migrate_legacy_user_data(legacy_root: Path, preferred_root: Path) -> bool:
 
             # Do not merge workspaces. An empty directory may have been created
             # by module initialization before the desktop manager starts.
-            if preferred.exists():
-                if not preferred.is_dir() or any(preferred.iterdir()):
-                    return False
-                preferred.rmdir()
+            if preferred.exists() and not _remove_bootstrap_workspace(preferred):
+                return False
 
             for item in legacy.rglob("*"):
                 if item.is_symlink():

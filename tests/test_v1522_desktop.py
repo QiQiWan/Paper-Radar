@@ -74,6 +74,26 @@ def test_workspace_migration_copies_and_verifies_without_deleting_source(tmp_pat
     assert (legacy / "data" / "papers.sqlite3").read_bytes() == b"paper database"
 
 
+def test_workspace_migration_replaces_only_new_generated_supervision_key(tmp_path, monkeypatch):
+    import paper_radar.desktop_paths as paths
+
+    monkeypatch.setattr(paths, "_local_service_active", lambda: False)
+    legacy = tmp_path / "old"
+    preferred = tmp_path / "Documents" / "Paper-Radar"
+    (legacy / "data").mkdir(parents=True)
+    (preferred / "data").mkdir(parents=True)
+    (legacy / "settings.json").write_text('{"keywords":["saved"]}', encoding="utf-8")
+    (legacy / "data" / ".desktop_supervision.key").write_text("old-key", encoding="ascii")
+    # The desktop doctor may have created this key before the manager starts.
+    (preferred / "data" / ".desktop_supervision.key").write_text("new-empty-key", encoding="ascii")
+
+    assert paths.is_bootstrap_only_workspace(preferred) is True
+    assert migrate_legacy_user_data(legacy, preferred) is True
+    assert (preferred / "settings.json").read_text(encoding="utf-8") == '{"keywords":["saved"]}'
+    assert (preferred / "data" / ".desktop_supervision.key").read_text(encoding="ascii") == "old-key"
+    assert (legacy / "settings.json").exists()
+
+
 def test_workspace_migration_refuses_active_task(tmp_path, monkeypatch):
     import subprocess
     import sys
