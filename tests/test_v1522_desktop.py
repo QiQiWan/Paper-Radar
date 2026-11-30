@@ -18,7 +18,9 @@ from paper_radar.desktop_paths import (
 from paper_radar.desktop_manager import read_log, run_background
 
 
-def test_windows_documents_home_is_default_for_local_documents(tmp_path):
+def test_windows_documents_home_is_default_for_local_documents(tmp_path, monkeypatch):
+    import paper_radar.desktop_paths as paths
+    monkeypatch.setattr(paths, "_windows_documents_dir", lambda env, home: tmp_path / "Documents")
     path = user_data_dir(
         platform="win32",
         env={"USERPROFILE": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "local")},
@@ -27,8 +29,10 @@ def test_windows_documents_home_is_default_for_local_documents(tmp_path):
     assert path == (tmp_path / "Documents" / "Paper-Radar").resolve()
 
 
-def test_windows_documents_redirected_to_onedrive_falls_back_to_localappdata(tmp_path):
+def test_windows_documents_redirected_to_onedrive_falls_back_to_localappdata(tmp_path, monkeypatch):
+    import paper_radar.desktop_paths as paths
     onedrive = tmp_path / "OneDrive - Research"
+    monkeypatch.setattr(paths, "_windows_documents_dir", lambda env, home: onedrive / "Documents")
     path = user_data_dir(
         platform="win32",
         env={
