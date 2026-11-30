@@ -175,6 +175,7 @@ class Controller:
         # copy to the Documents Known Folder has completed.
         if (
             os.name == "nt"
+            and getattr(sys, "frozen", False)
             and not os.environ.get("PAPER_RADAR_USER_HOME")
             and preferred == Path(APP_ROOT).resolve()
         ):
