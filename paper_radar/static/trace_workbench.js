@@ -188,7 +188,7 @@
           renderList();compose.scrollIntoView({behavior:'smooth',block:'nearest'});
         },'trace-mini');
         if(claim.decision==='confirmed')action(tools,'重新审核',async()=>{
-          if(!window.confirm('将已确认结论退回草稿并保留历史记录？'))return;
+          if(!await PRDialogs.confirm('将已确认结论退回草稿并保留历史记录？',{title:'退回结论草稿',confirmText:'确认退回'}))return;
           try{await request(base+'/confirm','POST',{
             ...args(),claim_id:claim.id,expected_revision:claim.revision,review_note:'',decision:'draft'});
             msg('已退回草稿，保留全部审核历史。');await refresh();onChanged();

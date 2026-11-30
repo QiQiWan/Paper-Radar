@@ -1,0 +1,63 @@
+/* Shared in-page dialog styling. Uses HTMLDialogElement, never browser confirm/prompt/alert. */
+.pr-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(82vh, 720px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid #d9e0e9;
+  border-radius: 16px;
+  color: #243449;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(12, 25, 45, .25);
+}
+.pr-dialog::backdrop {
+  background: rgba(14, 25, 42, .48);
+  backdrop-filter: blur(2px);
+}
+.pr-dialog-panel { padding: 23px 24px 20px; }
+.pr-dialog-head { margin: 0 0 12px; }
+.pr-dialog-head h2 { margin: 0; color: inherit; font-size: 18px; line-height: 1.4; font-weight: 740; }
+.pr-dialog-message { margin: 0; color: #596a7e; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pr-dialog-input {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  margin-top: 15px;
+  padding: 10px 12px;
+  border: 1px solid #cfd8e4;
+  border-radius: 9px;
+  color: #243449;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+.pr-dialog-input:focus { outline: 3px solid rgba(65, 111, 205, .18); border-color: #6e91d4; }
+.pr-dialog-input[hidden], .pr-dialog-hint[hidden], .pr-dialog-button[hidden] { display: none; }
+.pr-dialog-hint { margin: 9px 0 0; color: #61748b; font-size: 12px; line-height: 1.6; }
+.pr-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 9px; margin-top: 21px; }
+.pr-dialog-button {
+  min-height: 36px;
+  padding: 8px 15px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pr-dialog-button.primary { color: #fff; background: #315db8; }
+.pr-dialog-button.primary:hover { background: #264e9e; }
+.pr-dialog-button.secondary { color: #405873; background: #fff; border-color: #d6dee8; }
+.pr-dialog-button.secondary:hover { background: #f5f7fa; }
+.pr-dialog-button:focus-visible { outline: 3px solid rgba(65, 111, 205, .22); outline-offset: 2px; }
+html[data-theme="dark"] .pr-dialog { color: #e8edf5; background: #1d2938; border-color: #3b4a5e; }
+html[data-theme="dark"] .pr-dialog-message, html[data-theme="dark"] .pr-dialog-hint { color: #b3c0d0; }
+html[data-theme="dark"] .pr-dialog-input { color: #e8edf5; background: #142030; border-color: #52647b; }
+html[data-theme="dark"] .pr-dialog-button.secondary { color: #d6e0ee; background: #253447; border-color: #52647b; }
+@media(max-width:520px) {
+  .pr-dialog { width: calc(100vw - 24px); }
+  .pr-dialog-panel { padding: 19px 18px 17px; }
+  .pr-dialog-actions { gap: 7px; }
+  .pr-dialog-button { flex: 1 1 auto; }
+}

@@ -162,6 +162,9 @@ def validate_config(config: dict) -> dict:
         raise ValueError("请选择 API 服务商。")
     c["api_base_url"] = str(c.get("api_base_url", "")).strip()
     c["api_model"] = str(c.get("api_model", "")).strip()
+    if c["api_provider"] == 'DeepSeek' and c["api_model"] in ('deepseek-chat','deepseek-reasoner'):
+        # These legacy aliases were retired; the current official default is deepseek-flash.
+        c["api_model"] = 'deepseek-flash'
     if c["ai_enabled"] or c["ai_rerank_enabled"]:
         completion_endpoint(c["api_base_url"])
         if not c["api_model"]:

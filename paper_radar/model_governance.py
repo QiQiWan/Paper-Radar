@@ -36,7 +36,8 @@ def describe_failure(message: str) -> dict:
     """Static, sanitized troubleshooting; avoid reflecting provider responses."""
     text=str(message or '').lower()
     cases=[
-        ('key', ('401','403','api key','密钥','凭据'), '认证或权限异常','检查 API Key、服务商账号权限和模型访问资格。'),
+        ('key', ('401','api key','密钥','凭据'), 'API Key 认证失败','确认密钥来自当前服务商的 API 平台，并检查密钥是否有效。'),
+        ('permission', ('403','权限','forbidden','访问策略'), '模型访问被拒绝','检查账号权限、模型访问资格及服务商的 IP 访问策略。'),
         ('balance', ('402','余额','计费状态'), '余额或计费异常','到服务商控制台检查余额、账单和支付状态。'),
         ('rate_limit', ('429','限流','请求受限'), '请求频率受限','等待后重试，或降低每批论文数量。'),
         ('model', ('400','404','模型名称','未找到接口'), '模型或接口参数不匹配','核对服务商提供的模型 ID 与 API 地址。'),
