@@ -111,6 +111,39 @@ def test_403_diagnosis_is_separate_from_invalid_api_key():
     assert describe_failure("服务商拒绝当前访问（HTTP 403）")["code"] == "permission"
 
 
+def test_native_smoke_probe_retries_transient_local_http_timeouts(monkeypatch):
+    from tools import v131_native_smoke
+
+    calls = []
+
+    def flaky_get(url, *, timeout=2):
+        calls.append((url, timeout))
+        if len(calls) == 1:
+            raise TimeoutError("simulated cold-start SQLite delay")
+        return 200, b'{"papers":[]}'
+
+    monkeypatch.setattr(v131_native_smoke, "_get", flaky_get)
+    monkeypatch.setattr(v131_native_smoke.time, "sleep", lambda _seconds: None)
+    result = v131_native_smoke._get_with_retry(
+        "http://127.0.0.1:8765/api/papers?limit=2", timeout=15, attempts=2)
+    assert result == (200, b'{"papers":[]}')
+    assert len(calls) == 2
+    assert all(timeout == 15 for _, timeout in calls)
+
+
+def test_native_smoke_probe_reports_endpoint_after_bounded_retries(monkeypatch):
+    from tools import v131_native_smoke
+
+    monkeypatch.setattr(
+        v131_native_smoke, "_get",
+        lambda _url, **_kwargs: (_ for _ in ()).throw(TimeoutError("still slow")),
+    )
+    monkeypatch.setattr(v131_native_smoke.time, "sleep", lambda _seconds: None)
+    with pytest.raises(TimeoutError, match=r"/api/papers.*2 attempt"):
+        v131_native_smoke._get_with_retry(
+            "http://127.0.0.1:8765/api/papers?limit=2", timeout=15, attempts=2)
+
+
 def test_all_frontend_pages_use_shared_in_page_dialog_assets():
     pages = ("index.html", "portal.html", "review.html")
     for name in pages:
