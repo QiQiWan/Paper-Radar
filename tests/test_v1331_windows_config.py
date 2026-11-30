@@ -26,12 +26,16 @@ def test_unicode_onedrive_path_and_backup(tmp_path):
     assert config_health(config)['state'] == 'ok'
 
 
-def test_missing_config_is_fresh_install(tmp_path):
+def test_missing_config_is_created_immediately_with_defaults(tmp_path):
     config=tmp_path/'settings.json'
-    assert read_config(config)['keywords'] == DEFAULTS['keywords']
-    assert config_health(config)['read_only'] is False
-    save_config(DEFAULTS, config)
+    result=read_config(config)
+    assert result['keywords'] == DEFAULTS['keywords']
     assert config.is_file()
+    assert config_health(config)['state'] == 'ok'
+    assert config_health(config)['read_only'] is False
+    assert not (tmp_path/'settings.json.bak').exists()
+    save_config(DEFAULTS, config)
+    assert (tmp_path/'settings.json.bak').is_file()
 
 
 def test_corrupted_primary_falls_back_to_last_good_but_does_not_overwrite(tmp_path):
@@ -44,7 +48,7 @@ def test_corrupted_primary_falls_back_to_last_good_but_does_not_overwrite(tmp_pa
     assert config_health(config)['state']=='backup'
     assert recovered['update_check_enabled'] is False
     assert recovered['ai_enabled'] is False
-    with pytest.raises(ValueError,match='只读恢复模式'):
+    with pytest.raises(ValueError,match='设置文件无法读取'):
         save_config({**recovered,'keywords':['oops']},config)
     assert config.read_text(encoding='utf-8') == original
     assert read_startup_settings(tmp_path)['service_run_mode']=='foreground'
@@ -170,17 +174,21 @@ def test_ui_has_persistent_recovery_warning_and_link():
     assert 'windows-recovery' in (root/'paper_radar/help_pages.py').read_text()
 
 
-def test_primary_disappearing_but_backup_exists_must_not_reset_config(tmp_path):
+def test_missing_primary_creates_defaults_and_never_restores_backup(tmp_path):
     config=tmp_path/'settings.json'
     save_config({**DEFAULTS,'keywords':['saved research']},config)
     config.unlink()
+    old_backup=(tmp_path/'settings.json.bak').read_text(encoding='utf-8')
     cfg=read_config(config)
-    assert cfg['keywords']==['saved research']
-    assert cfg['update_check_enabled'] is False
-    assert config_health(config)['state']=='backup'
-    with pytest.raises(ValueError):save_config(DEFAULTS,config)
-    assert restore(tmp_path)==0
-    assert read_config(config)['keywords']==['saved research']
+    assert cfg['keywords']==DEFAULTS['keywords']
+    assert cfg['update_check_enabled'] is True
+    assert config.is_file()
+    assert config_health(config)['state']=='ok'
+    assert config_health(config)['read_only'] is False
+    assert (tmp_path/'settings.json.bak').read_text(encoding='utf-8')==old_backup
+    startup=read_startup_settings(tmp_path)
+    assert startup=={'update_check_enabled':True,'auto_update_on_startup':False,
+                     'service_run_mode':'foreground'}
 
 
 def test_startup_fallback_blocks_enabled_auto_updates(tmp_path):
@@ -204,14 +212,17 @@ def test_explicit_defaults_repair_produces_new_valid_backup(tmp_path):
     assert list((tmp_path/'.paper_radar_recovery').glob('settings-bak.*.unreadable'))
 
 
-def test_existing_paper_library_does_not_reinitialize_missing_config(tmp_path):
+def test_existing_paper_library_gets_new_default_config_without_data_loss(tmp_path):
     library=tmp_path/'data'/'papers.sqlite3'
     library.parent.mkdir()
     library.write_bytes(b'old data')
-    cfg=read_config(tmp_path/'settings.json')
-    assert cfg['update_check_enabled'] is False
-    assert config_health(tmp_path/'settings.json')['read_only']
-    with pytest.raises(ValueError):save_config(DEFAULTS,tmp_path/'settings.json')
+    config=tmp_path/'settings.json'
+    cfg=read_config(config)
+    assert cfg['update_check_enabled'] is True
+    assert config.is_file()
+    assert config_health(config)['read_only'] is False
+    save_config({**cfg,'max_results':37},config)
+    assert read_config(config)['max_results']==37
     assert library.read_bytes()==b'old data'
 
 
@@ -272,13 +283,14 @@ def test_http_service_starts_with_invalid_config_in_isolated_workspace(tmp_path)
             proc.kill();proc.communicate(timeout=5)
 
 
-def test_doctor_missing_primary_with_existing_db_needs_explicit_restore(tmp_path):
+def test_doctor_accepts_auto_created_config_when_database_already_exists(tmp_path):
     from tools.windows_config_doctor import main
     data=tmp_path/'data'/'papers.sqlite3'
     data.parent.mkdir()
     data.write_bytes(b'keep')
-    assert main(['--root',str(tmp_path),'--check'])==2
-    assert restore(tmp_path)==2
-    assert restore(tmp_path,use_defaults=True)==0
+    config=tmp_path/'settings.json'
+    read_config(config)
+    assert main(['--root',str(tmp_path),'--check'])==0
+    assert config.is_file()
+    assert config_health(config)['read_only'] is False
     assert data.read_bytes()==b'keep'
-    assert (tmp_path/'settings.json').exists()

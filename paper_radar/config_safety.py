@@ -86,6 +86,37 @@ def _present(path: Path) -> bool:
         return True
 
 
+def _create_default_primary(path: Path, settings: dict) -> bool:
+    """Create a missing primary config without reading or replacing its backup.
+
+    Exclusive creation prevents a concurrent first launch from overwriting a
+    settings file created by another process. The old .bak file is deliberately
+    left untouched; it is not an automatic source for a missing primary.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError('settings.json 是符号链接，已拒绝写入。')
+    serialized = json.dumps(settings, ensure_ascii=False, indent=2)
+    created = False
+    try:
+        with path.open('x', encoding='utf-8', newline='\n') as stream:
+            created = True
+            stream.write(serialized)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return True
+    except FileExistsError:
+        return False
+    except BaseException:
+        if created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def _safe_degraded_settings(value: dict) -> dict:
     # A fallback must never restore update/LLM permission implicitly. Existing
     # settings are still visible, but actions are blocked until recovery.
@@ -98,26 +129,17 @@ def load_config(path: Path, defaults: dict, validator):
     path = Path(path)
     with _IO_LOCK:
         if not _present(path):
-            backup = backup_path(path)
-            if not _present(backup):
-                # A mature installation can transiently lose the config while
-                # OneDrive reconciles files. Do not recreate defaults over it.
-                old_library = path.parent/'data'/'papers.sqlite3'
-                if path.name == 'settings.json' and _present(old_library):
-                    _record(path, 'defaults', '已有论文库但设置文件暂时不存在；请先从 OneDrive 或历史备份恢复设置。')
-                    return _safe_degraded_settings(validator(dict(defaults)))
-                _record(path, 'ok')
-                return validator(dict(defaults))
-            # A synced primary may briefly disappear during filesystem updates.
-            # Do not mistake an existing backup for a first-time installation.
+            value = validator(dict(defaults))
             try:
-                data = _read_with_retry(backup)
-                value = validator({**defaults, **{k:v for k,v in data.items() if k in defaults}})
-                _record(path, 'backup', '主配置暂时不存在，已使用上次有效备份；保存设置和新任务已暂停。')
+                if _create_default_primary(path, value):
+                    _record(path, 'ok')
+                    return value
+            except (OSError, ValueError, UnicodeError, TypeError) as exc:
+                _record(path, 'defaults',
+                        f'设置文件不存在，创建失败（{_safe_error(exc)}）；请检查数据目录权限。')
                 return _safe_degraded_settings(value)
-            except (OSError, ValueError, UnicodeError, TypeError):
-                _record(path, 'defaults', '主配置文件不存在且备份不可读；当前临时默认配置不能保存。')
-                return _safe_degraded_settings(validator(dict(defaults)))
+            # Another process created the primary after our first check.
+            # Read that file; never load the .bak merely because the primary is absent.
         try:
             primary = _read_with_retry(path)
             value = validator({**defaults, **{k:v for k,v in primary.items() if k in defaults}})
@@ -130,11 +152,11 @@ def load_config(path: Path, defaults: dict, validator):
             try:
                 data = _read_with_retry(backup)
                 value = validator({**defaults, **{k:v for k,v in data.items() if k in defaults}})
-                _record(path, 'backup', f'主配置文件无法读取（{primary_error}），暂用上次有效配置；保存设置已暂停，请先修复 settings.json。')
+                _record(path, 'backup', f'主设置文件无法读取（{primary_error}），原文件已保留；当前暂用已有有效设置，设置修改和新任务已暂停。')
                 return _safe_degraded_settings(value)
             except (OSError, ValueError, UnicodeError, TypeError):
                 pass
-        _record(path, 'defaults', f'主配置文件无法读取（{primary_error}），未找到有效备份；当前为临时默认配置，保存设置和新任务已暂停。')
+        _record(path, 'defaults', f'主设置文件无法读取（{primary_error}），原文件已保留；请修复 settings.json 后重启。')
         return _safe_degraded_settings(validator(dict(defaults)))
 
 
@@ -143,7 +165,7 @@ def assert_primary_healthy(path: Path) -> None:
     path = Path(path)
     with _IO_LOCK:
         if config_health(path)['read_only']:
-            raise ValueError('配置文件读取异常：当前工作台处于只读恢复模式。请检查配置文件是否可读，修正后重启。')
+            raise ValueError('设置文件无法读取，暂时不能保存设置或启动新任务。请检查 settings.json 后重启。')
         if _present(path):
             try:
                 _read_with_retry(path)

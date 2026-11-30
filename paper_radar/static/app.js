@@ -20,6 +20,7 @@ let libraryPapers = [], selectedPapers = new Set(), sourceDefinitions = [], sour
 const localReadingDrafts=new Map(); // unsaved content remains in memory across library reloads
 let markdownRaw = '', activeReport = '近期文献汇总.md';
 let proposedPlan = null, activeTopicCache = "", latestUpdateTag = "";
+let latestUpdateStatus = null, snoozedUpdateTag = "";
 let activeFulltextId = '', fulltextData = null, fulltextWaiting = false;
 let localPaperTrace=null,localTopicTrace=null,localInquiry=null;
 let localRestoring = false, localLinkTimer = null, localPaperPage = 1, localRouteNonce = 0, localReportNonce = 0;
@@ -147,25 +148,73 @@ function renderTopics(info){
 }
 function renderUpdate(status){
   if(!status)return;
-  const available=status.state==='available' && !status.dismissed && status.enabled;
-  $('updateBanner').hidden=!available;
-  $('updateBannerTitle').textContent=available?`发现 Paper-Radar v${status.latest_version}`:'版本状态';
-  $('updateBannerText').textContent='当前版本 '+(status.current_version||'未知')+'。确认安装后会等待任务结束，安全关闭本地服务、备份升级并重启。';
-  $('installUpdate').hidden=!available || status.can_install===false;
-  $('installUpdateSettings').hidden=!available || status.can_install===false;
-  $('updateReleaseLink').href=safeLink(status.release_url||status.releases_url||'');
+  latestUpdateStatus=status;
   latestUpdateTag=status.tag_name||'';
+  const available=status.state==='available' && !status.dismissed;
+  const bannerVisible=available && latestUpdateTag!==snoozedUpdateTag;
+  $('updateBanner').hidden=!bannerVisible;
+  $('updateBannerTitle').textContent=available?`发现 Paper-Radar v${status.latest_version}`:'版本状态';
+  $('updateBannerText').textContent=status.can_install===false
+    ?'当前为安装版。请查看官方发布记录，下载对应平台的安装包完成升级。'
+    :'确认更新后，系统会等待科研任务结束，安全安装并重启本地工作台。';
+  $('installUpdate').hidden=!bannerVisible || status.can_install===false;
+  $('installUpdateSettings').hidden=!bannerVisible || status.can_install===false;
+  $('snoozeUpdate').hidden=!bannerVisible;
+  $('dismissUpdate').hidden=!bannerVisible;
+  $('updateReleaseLink').textContent=status.can_install===false?'下载官方安装包':'查看发布说明';
+  $('updateReleaseLink').href=safeLink(status.release_url||status.releases_url||'');
   const summary=status.checking?'正在后台检查 GitHub Release…':
     status.state==='available'?'发现新版本 v'+status.latest_version+(status.dismissed?'（本版本提醒已关闭）':''):
-    status.state==='up_to_date'?'已核对：当前版本不低于最新公开正式版。':
+    status.state==='up_to_date'?'当前版本已是最新公开正式版。':
     status.state==='unpublished'?'仓库尚未发布正式 Release。':
-    status.state==='disabled'?'自动检查已关闭，可手动检查。':
+    status.state==='disabled'?'自动检查已关闭，可通过顶部按钮手动检查。':
     status.state==='error'?(status.message||'更新检查失败。'):'尚未进行更新检查。';
   $('updateStatusText').textContent=summary+(status.checked_at?' 上次检查：'+status.checked_at.slice(0,16).replace('T',' ')+' UTC':'');
   const boot=status.startup_update||{};
-  $('startupUpdateStatusText').textContent='启动更新：'+(boot.message||'尚无检查记录。')+(boot.at?'（'+boot.at.slice(0,16).replace('T',' ')+' UTC）':'');
+  $('startupUpdateStatusText').textContent='启动安装：'+(boot.message||'未执行自动安装。')+(boot.at?'（'+boot.at.slice(0,16).replace('T',' ')+' UTC）':'');
   $('checkUpdate').disabled=!!status.checking;
   $('updateLatestLink').href=safeLink(status.release_url||status.releases_url||'');
+
+  const button=$('updateStatusButton');
+  if(button){
+    let label='检查更新',state=status.state||'never_checked';
+    if(status.checking){label='检查更新中…';state='checking';}
+    else if(status.state==='available'){
+      label=status.dismissed?'已忽略 v'+status.latest_version:'发现新版 v'+status.latest_version;
+      state=status.dismissed?'ignored':'available';
+    }else if(status.state==='up_to_date'){
+      label='已是最新';state='up_to_date';
+    }else if(status.state==='error'){
+      label='检查失败 · 重试';state='error';
+    }else if(status.state==='disabled'){
+      label='检查更新';state='disabled';
+    }
+    button.textContent=label;
+    button.dataset.state=state;
+    button.disabled=!!status.checking;
+    button.title='当前版本 v'+(status.current_version||'未知')+
+      (status.checked_at?'；上次检查 '+status.checked_at.slice(0,16).replace('T',' ')+' UTC':'；尚未检查')+
+      (status.enabled?'':'；自动检查已关闭，仍可手动检查');
+  }
+}
+
+async function checkForUpdates(){
+  try{
+    const out=await api('/api/update/check',{});
+    renderUpdate(out.status);
+    notice(out.started?'正在后台检查 GitHub 正式 Release':'更新检查已在运行');
+    if(out.started)window.setTimeout(()=>updateState(),1200);
+  }catch(error){notice('检查更新失败：'+error.message,true)}
+}
+
+function openUpdatePrompt(){
+  if(latestUpdateStatus?.state==='available' && !latestUpdateStatus.dismissed){
+    snoozedUpdateTag='';
+    renderUpdate(latestUpdateStatus);
+    $('updateBanner').scrollIntoView({behavior:'smooth',block:'nearest'});
+    return;
+  }
+  checkForUpdates();
 }
 async function confirmAndInstall(){
   if(!latestUpdateTag){notice('请先检查正式更新版本',true);return}
@@ -1503,11 +1552,13 @@ window.addEventListener('DOMContentLoaded',()=>{
   hook('createTopic',()=>{const name=prompt('新研究主题名称（不同主题分别保存检索参数）：');if(name!==null&&name.trim())topicAction('create','',name.trim())});
   hook('renameTopic',()=>{const id=$('activeTopic').value;const name=prompt('修改研究主题名称：',$('activeTopic').selectedOptions[0]?.textContent||'');if(name!==null&&name.trim())topicAction('rename',id,name.trim())});
   hook('deleteTopic',()=>{const id=$('activeTopic').value;if(id==='default')return;const label=$('activeTopic').selectedOptions[0]?.textContent||id;if(confirm(`删除研究主题“${label}”？该操作不会删除历史报告、论文或 PDF。`))topicAction('delete',id)});
-  hook('dismissUpdate',async()=>{try{await api('/api/update/dismiss',{tag_name:latestUpdateTag});await updateState();notice('已关闭当前版本的提醒，新版本发布后仍会提醒')}catch(e){notice(e.message,true)}});
+  hook('dismissUpdate',async()=>{try{await api('/api/update/dismiss',{tag_name:latestUpdateTag});snoozedUpdateTag='';await updateState();notice('已关闭当前版本的提醒，新版本发布后仍会提醒')}catch(e){notice(e.message,true)}});
+  hook('snoozeUpdate',()=>{snoozedUpdateTag=latestUpdateTag;renderUpdate(latestUpdateStatus);notice('已暂缓本次提醒；顶部仍可查看版本状态。')});
   hook('installUpdate',confirmAndInstall);hook('installUpdateSettings',confirmAndInstall);
+  hook('updateStatusButton',openUpdatePrompt);
   hook('welcomeSkip',finishWelcome);hook('welcomeNext',()=>{if(welcomeStep<welcomeSteps.length-1){welcomeStep++;renderWelcome()}else finishWelcome()});
   $('welcomeWizard').addEventListener('cancel',e=>{e.preventDefault();finishWelcome()});
-  hook('checkUpdate',async()=>{try{const out=await api('/api/update/check',{});notice(out.started?'已在后台检查公开 Release':'已有更新检查正在运行');renderUpdate(out.status)}catch(e){notice(e.message,true)}});
+  hook('checkUpdate',checkForUpdates);
   hook('saveUpdateSettings',async()=>{try{await save();await updateState();notice('更新检查设置已保存')}catch(e){notice(e.message,true)}});
 
   $('aiResearchGoal').addEventListener('input',()=>{

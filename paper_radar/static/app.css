@@ -522,3 +522,41 @@ html[data-theme=dark] .trace-workbench .trace-status[data-status=needs_review]{b
 .task-center.task-dock:not([hidden]){animation:task-dock-enter .23s ease-out both}
 @media(max-width:670px){#toast{top:165px;right:12px;left:12px;max-width:none}}
 @media(prefers-reduced-motion:reduce){.task-center.task-dock:not([hidden]){animation:none}}
+
+
+/* Compact top-bar update status and low-frequency tools. */
+.top-actions{gap:10px}
+.update-status-button{
+  min-height:32px;padding:6px 11px;border:1px solid var(--border);border-radius:999px;
+  background:var(--surface);color:var(--muted);font-size:11px;font-weight:720;white-space:nowrap
+}
+.update-status-button:hover{border-color:#b9c9e3;background:var(--bg)}
+.update-status-button:disabled{cursor:wait;opacity:.78}
+.update-status-button[data-state="checking"]{color:var(--blue);background:var(--blue-light);border-color:#d5e1fa}
+.update-status-button[data-state="available"]{color:#8a5600;background:#fff5df;border-color:#f0d59e}
+.update-status-button[data-state="error"]{color:#9c3e3e;background:#fff0ef;border-color:#efc9c7}
+.update-status-button[data-state="ignored"]{color:var(--muted);background:var(--bg)}
+.topbar-more{position:relative}
+.topbar-more>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+  min-height:32px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;color:var(--muted);
+  font-size:11px;font-weight:700;background:var(--surface)}
+.topbar-more>summary::-webkit-details-marker{display:none}
+.topbar-more>summary:hover,.topbar-more[open]>summary{background:var(--bg);color:var(--ink)}
+.topbar-menu{position:absolute;right:0;top:calc(100% + 7px);z-index:60;min-width:170px;display:grid;gap:2px;
+  padding:7px;background:var(--surface);border:1px solid var(--border);border-radius:10px;
+  box-shadow:0 12px 32px rgba(20,40,70,.14)}
+.topbar-menu .text-button,.topbar-menu .context-help-link{display:flex;align-items:center;min-height:36px;
+  width:100%;padding:8px 10px;border-radius:7px;text-align:left;font-size:12px;white-space:nowrap}
+.topbar-menu .text-button:hover,.topbar-menu .context-help-link:hover{background:var(--bg);text-decoration:none}
+.update-intro{margin:-6px 0 15px}
+.update-advanced{margin-top:14px}
+.update-advanced .toggle-line{margin:10px 0}
+html[data-theme="dark"] .update-status-button[data-state="available"]{color:#f4c66f;background:#3a3020;border-color:#66502a}
+html[data-theme="dark"] .update-status-button[data-state="checking"]{color:#9ebcff;background:#1d2e49;border-color:#304c78}
+html[data-theme="dark"] .update-status-button[data-state="error"]{color:#ffb3ad;background:#3a2425;border-color:#673a3a}
+@media(max-width:650px){
+  .top-actions{gap:7px;align-items:center}
+  .update-status-button{font-size:10px;padding:6px 8px;max-width:142px;overflow:hidden;text-overflow:ellipsis}
+  .topbar-more>summary{padding:6px 8px}
+  .topbar-menu{right:0}
+}
