@@ -701,17 +701,19 @@ def read_startup_settings(root: Path) -> dict:
     from .storage_layout import resolve_data_root
     data_root = resolve_data_root(Path(root), create=False)
     primary = data_root/'settings.json'
+    if not os.path.lexists(os.fspath(primary)):
+        # A missing primary is a fresh settings file, even when an old .bak
+        # remains. The web service will create defaults before opening SQLite.
+        return {'update_check_enabled':True, 'auto_update_on_startup':False,
+                'service_run_mode':'foreground'}
     source = read_json(primary)
-    # When config is missing but a backup remains, treat this as potential
-    # OneDrive synchronization rather than a newly installed workspace.
-    degraded = not source and os.path.lexists(os.fspath(primary))
-    missing_with_backup = not os.path.lexists(os.fspath(primary)) and (data_root/'settings.json.bak').exists()
-    if degraded or missing_with_backup:
-        # Preserve the user's foreground/background preference but NEVER use
-        # an unverified fallback to auto-install code or contact update hosts.
+    degraded = not source
+    if degraded:
+        # A present but unreadable primary is different from a missing file.
+        # Keep the original untouched and disable unattended installation.
         source = read_json(data_root/'settings.json.bak')
-    return {'update_check_enabled':not (degraded or missing_with_backup) and source.get('update_check_enabled',True) is not False,
-            'auto_update_on_startup':not (degraded or missing_with_backup) and source.get('auto_update_on_startup',False) is True,
+    return {'update_check_enabled':not degraded and source.get('update_check_enabled',True) is not False,
+            'auto_update_on_startup':not degraded and source.get('auto_update_on_startup',False) is True,
             'service_run_mode':source.get('service_run_mode') if source.get('service_run_mode') in ('foreground','background') else 'foreground'}
 
 

@@ -73,6 +73,20 @@ console.log(JSON.stringify({{failed,empty,partial,good,unknown,all,nonsearch,err
     assert '域名' in states['error']
 
 
+def test_topbar_shows_update_status_and_collapses_low_frequency_tools():
+    local=(S/'index.html').read_text('utf-8')
+    js=(S/'app.js').read_text('utf-8')
+    assert 'id="updateStatusButton"' in local
+    assert 'id="topbarMore"' in local
+    assert 'id="downloadRuntimeLogsTop"' in local
+    assert 'id="sharePageLocal"' in local
+    assert 'id="snoozeUpdate"' in local
+    assert 'function renderUpdate(status)' in js
+    assert "status.state==='available' && !status.dismissed" in js
+    assert "hook('updateStatusButton',openUpdatePrompt)" in js
+    assert "hook('snoozeUpdate'" in js
+
+
 def test_static_routes_are_authorized():
     web=(ROOT/'paper_radar/webapp.py').read_text('utf-8')
     public=(ROOT/'paper_radar/public_portal.py').read_text('utf-8')

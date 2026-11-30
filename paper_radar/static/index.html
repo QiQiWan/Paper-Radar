@@ -38,13 +38,22 @@
 </details>
 <div class="sidebar-footer">
 <button class="theme-button" id="themeToggle" type="button">◐ <span>切换外观</span></button>
-<div class="app-version" id="appVersion">Paper-Radar v1.52.2</div>
+<div class="app-version" id="appVersion">Paper-Radar v1.52.3</div>
 </div>
 </aside>
 <main class="workspace">
 <header class="topbar">
 <div class="breadcrumb"><span>本地工作空间</span><span class="crumb-sep">/</span><strong id="breadcrumbLabel">首页</strong></div>
-<div class="top-actions"><button class="text-button" data-view="tasks" type="button">查看任务</button><button class="text-button" id="downloadRuntimeLogsTop" type="button" title="下载本机服务运行日志">下载运行日志</button><button class="text-button" id="sharePageLocal" type="button">复制当前链接</button><a class="context-help-link" id="contextHelpLocal" href="/guide/quickstart">本页帮助 ↗</a><span class="connection-dot"></span><span>本机运行</span><span id="clock"></span></div>
+<div class="top-actions">
+<button class="text-button" data-view="tasks" type="button">任务</button>
+<button class="update-status-button" id="updateStatusButton" data-state="checking" type="button" aria-live="polite">检查更新中…</button>
+<details class="topbar-more" id="topbarMore"><summary>更多</summary><div class="topbar-menu">
+<button class="text-button" id="downloadRuntimeLogsTop" type="button" title="下载本机服务运行日志">下载运行日志</button>
+<button class="text-button" id="sharePageLocal" type="button">复制当前链接</button>
+<a class="context-help-link" id="contextHelpLocal" href="/guide/quickstart">本页帮助 ↗</a>
+</div></details>
+<span class="connection-dot"></span><span class="local-runtime-label">本机运行</span><span id="clock"></span>
+</div>
 </header>
 <section id="runtimeErrorBanner" class="runtime-error-banner" hidden role="alert" aria-live="assertive">
   <div><strong id="runtimeErrorTitle">操作未完成</strong><p id="runtimeErrorMessage">请查看故障信息。</p></div>
@@ -53,8 +62,8 @@
     <button id="runtimeErrorClose" class="text-button" type="button">关闭提示</button></div>
 </section>
 <section aria-live="assertive" class="update-banner config-recovery-banner" hidden id="configRecoveryBanner" role="alert">
-  <div class="update-banner-copy"><strong>设置暂时不可用</strong>
-    <p id="configRecoveryText">配置文件无法读取。已暂停设置修改和新检索任务。</p>
+  <div class="update-banner-copy"><strong>设置文件无法读取</strong>
+    <p id="configRecoveryText">原设置文件已保留。请检查文件权限或修复 settings.json，随后重启。</p>
     <a href="/guide/desktop">查看数据目录与运行说明</a>
   </div>
 </section>
@@ -63,11 +72,11 @@
 <small>请检查数据目录可写权限、磁盘空间及是否重复启动程序。</small></div>
 <button class="button secondary" id="storageRetry" type="button">重新检查</button>
 </section>
-<section aria-live="polite" class="update-banner" hidden="" id="updateBanner" role="status">
+<section aria-live="polite" class="update-banner" hidden id="updateBanner" role="status">
 <div class="update-banner-copy"><strong id="updateBannerTitle">发现新版本</strong>
-<p id="updateBannerText">可确认安装。系统会等待任务结束、安全停止本地服务并重启。</p></div>
-<div class="update-banner-actions"><button class="button primary" id="installUpdate" type="button">确认并安装</button><a class="button secondary" href="https://github.com/QiQiWan/Paper-Radar/releases" id="updateReleaseLink" rel="noopener noreferrer" target="_blank">查看官方版本</a>
-<button class="button secondary" id="dismissUpdate" type="button">本版本不再提醒</button></div>
+<p id="updateBannerText">确认更新后，系统会等待科研任务结束，安全安装并重启本地工作台。</p></div>
+<div class="update-banner-actions"><button class="button primary" id="installUpdate" type="button">确认并安装</button><a class="button secondary" href="https://github.com/QiQiWan/Paper-Radar/releases" id="updateReleaseLink" rel="noopener noreferrer" target="_blank">查看发布说明</a>
+<button class="button secondary" id="snoozeUpdate" type="button">稍后</button><button class="button tertiary" id="dismissUpdate" type="button">本版本不再提醒</button></div>
 </section>
 
 <section class="ai-connection-banner" id="aiConnectionBanner" role="status" aria-live="polite" hidden>
@@ -379,21 +388,26 @@
 <div class="field-grid"><label class="form-label">每次最多下载<input class="input" id="downloadLimit" max="20" min="1" type="number"/></label><label class="form-label">单篇大小上限（MB）<input class="input" id="maxPdfMb" max="50" min="1" type="number"/></label></div>
 <p class="hint">只下载开放获取的 PDF。部分论文只有网页链接，系统不会绕过付费墙。</p>
 <button class="button secondary" id="saveDownloadSettings" type="button">保存下载设置</button>
-</section></div></details><details class="settings-section" id="settings-update"><summary><strong>软件更新</strong><span>自动更新、检查版本</span></summary><div class="settings-section-body"><section aria-labelledby="updateSettingsTitle" class="panel update-settings" style="margin-top:20px">
-<div class="panel-top"><h2 id="updateSettingsTitle">软件更新与运行</h2><span class="pill muted">本地服务</span></div>
-<div class="field-grid"><label class="form-label" for="serviceRunMode">通过启动脚本运行时
-<select class="select" id="serviceRunMode"><option value="foreground">前台运行（推荐，可 Ctrl+C 停止）</option><option value="background">后台运行（关闭终端后继续）</option></select></label>
-<div><span class="form-label">当前服务</span><div class="hint" id="processState" role="status">正在检查…</div><div class="minor">更改启动方式在下次运行脚本时生效；桌面安装版继续使用图形运行管理器。</div></div></div>
-<label class="toggle-line"><input checked="" id="updateEnabled" type="checkbox"/><span>自动检查更新</span></label>
-<label class="toggle-line"><input checked="" id="autoUpdateStartup" type="checkbox"/><span>启动前自动安装正式更新（可选；默认关闭）</span></label>
+</section></div></details><details class="settings-section" id="settings-update"><summary><strong>软件更新</strong><span>检查版本与运行方式</span></summary><div class="settings-section-body"><section aria-labelledby="updateSettingsTitle" class="panel update-settings" style="margin-top:20px">
+<div class="panel-top"><h2 id="updateSettingsTitle">软件更新</h2><span class="pill muted">本地服务</span></div>
+<p class="hint update-intro">启动后自动检查，运行期间按设定间隔复查。发现新版时会在顶部提示；安装前需要确认。</p>
+<label class="toggle-line"><input checked id="updateEnabled" type="checkbox"/><span>自动检查更新</span></label>
 <div class="field-grid"><label class="form-label" for="updateInterval">自动检查间隔（小时）
-          <input class="input" id="updateInterval" max="168" min="6" type="number" value="24"/></label>
-<div><span class="form-label">检查状态</span><div class="hint" id="updateStatusText" role="status">尚未检查。</div><div class="hint" id="startupUpdateStatusText" role="status" style="margin-top:6px">启动自动更新：尚无记录。</div></div></div>
-<div class="settings-actions"><button class="button secondary" id="saveUpdateSettings" type="button">保存更新设置</button>
-<button class="button secondary" id="checkUpdate" type="button">立即检查更新</button>
+<input class="input" id="updateInterval" max="168" min="6" type="number" value="24"/></label>
+<div><span class="form-label">检查状态</span><div class="hint" id="updateStatusText" role="status">尚未检查。</div></div></div>
+<div class="settings-actions"><button class="button secondary" id="saveUpdateSettings" type="button">保存设置</button>
+<button class="button secondary" id="checkUpdate" type="button">立即检查</button>
 <button class="button primary" id="installUpdateSettings" type="button" hidden>确认并安装新版本</button>
 <a class="text-button" href="https://github.com/QiQiWan/Paper-Radar/releases" id="updateLatestLink" rel="noopener noreferrer" target="_blank">官方发布记录 ↗</a></div>
-<p class="hint">手动确认后将先等待任务完成，再关闭本用户的本地服务、校验安装包并重启。公网服务与原生 EXE/APP 需按相应部署方式升级。</p><div class="hint" id="handoffStatusText" role="status"></div>
+<details class="search-advanced update-advanced"><summary>高级启动选项</summary>
+<label class="toggle-line"><input id="autoUpdateStartup" type="checkbox"/><span>启动时自动安装已验证的正式更新（默认关闭）</span></label>
+<p class="hint">开启后将跳过本次确认提示。关闭时发现新版只提醒，不会自动替换程序。</p>
+<div class="hint" id="startupUpdateStatusText" role="status">启动自动安装：未执行。</div>
+<label class="form-label" for="serviceRunMode" style="margin-top:14px">通过启动脚本运行时
+<select class="select" id="serviceRunMode"><option value="foreground">前台运行（推荐，可 Ctrl+C 停止）</option><option value="background">后台运行（关闭终端后继续）</option></select></label>
+<div class="hint" id="processState" role="status">正在检查本地服务…</div>
+</details>
+<p class="hint">手动确认后，系统会等待科研任务结束，再安全安装并重启。本机安装版请下载对应平台的官方安装包。</p><div class="hint" id="handoffStatusText" role="status"></div>
 </section></div></details><details class="settings-section" id="settings-storage"><summary><strong>数据与备份</strong><span>存储位置、数据库检查</span></summary>
 <div class="settings-section-body"><section class="panel storage-settings-panel">
 <h2>论文库存储</h2><p id="storageSettingsStatus">正在检查…</p><p id="storageSettingsPath" class="storage-settings-path"></p>

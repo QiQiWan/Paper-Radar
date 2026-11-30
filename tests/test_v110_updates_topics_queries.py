@@ -109,6 +109,20 @@ class ReleaseMetadataTests(unittest.TestCase):
             checker=UpdateChecker(loc)
             self.assertNotIn('release_url', checker.status({**DEFAULTS}))
 
+    def test_manual_check_result_remains_visible_when_auto_check_is_disabled(self):
+        with TemporaryDirectory() as td:
+            loc=Path(td)/'state.json'
+            loc.write_text(json.dumps({
+                'state':'available','tag_name':'v9.99.0','latest_version':'9.99.0',
+                'release_url':'https://github.com/QiQiWan/Paper-Radar/releases/tag/v9.99.0',
+                'checked_at':'2026-11-04T00:00:00+00:00'
+            }))
+            checker=UpdateChecker(loc)
+            status=checker.status({**DEFAULTS,'update_check_enabled':False})
+            self.assertEqual(status['state'],'available')
+            self.assertFalse(status['enabled'])
+            self.assertFalse(status['dismissed'])
+
     def test_offline_preserves_known_release_and_returns_quickly(self):
         with TemporaryDirectory() as td:
             loc=Path(td)/'state.json'

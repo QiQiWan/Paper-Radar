@@ -147,7 +147,8 @@ class UpdateChecker:
                     checking=busy, releases_url=RELEASES_URL)
         copy['dismissed'] = (copy.get('tag_name') and
                              copy.get('tag_name') == cfg.get('dismissed_update_tag')) or False
-        if not copy['enabled']:
+        # A manual check remains available when scheduled checks are off.
+        if not copy['enabled'] and copy.get('state') == 'never_checked':
             copy['state'] = 'disabled'
         return copy
 
