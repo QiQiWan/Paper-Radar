@@ -15,7 +15,7 @@ import pytest
 
 from paper_radar.cloud_api import (
     ModelServiceError, chat_completion, get_api_key_with_source,
-    normalize_api_key, test_connection,
+    normalize_api_key, test_connection as run_test_connection,
 )
 from paper_radar.core import DEFAULTS, validate_config
 
@@ -73,7 +73,7 @@ def test_api_key_normalization_rejects_internal_whitespace():
 def test_deepseek_connectivity_probe_disables_thinking_and_limits_output():
     cfg = {**DEFAULTS, "api_provider": "DeepSeek", "api_model": "deepseek-flash"}
     with patch("paper_radar.cloud_api.chat_completion", return_value="连接成功") as call:
-        assert test_connection(cfg, key="test-key") == "连接成功"
+        assert run_test_connection(cfg, key="test-key") == "连接成功"
     assert call.call_args.kwargs["thinking"] == "disabled"
     assert call.call_args.kwargs["max_tokens"] == 200
     assert call.call_args.kwargs["key"] == "test-key"

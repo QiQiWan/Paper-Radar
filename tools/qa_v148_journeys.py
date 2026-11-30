@@ -236,8 +236,10 @@ def run(out_dir:Path,browser_path=None):
                 step('public_ai_default_and_help',public_ai_default_and_help)
                 def public_ai_missing_key_no_submission():
                     page.locator('#portalQuickKeywords').fill('neural operator')
-                    page.evaluate('window.confirm=()=>false')
                     page.locator('#runResearch').click()
+                    confirm=page.locator('dialog.pr-dialog')
+                    confirm.wait_for(state='visible')
+                    confirm.locator('.pr-dialog-button.secondary').click()
                     expect(page.locator('#viewAccount')).to_be_visible()
                     # Choosing account setup does not submit a backend research job.
                     with auth_db(portal.auth_path) as db:
@@ -361,8 +363,10 @@ def run(out_dir:Path,browser_path=None):
                     page.locator('#primaryNav [data-view="tasks"]').click()
                     page.locator('#portalQuickKeywords').fill('neural operator')
                     page.locator('#fetchPdf').uncheck()
-                    page.evaluate('window.confirm=()=>true')
                     page.locator('#runResearch').click()
+                    confirm=page.locator('dialog.pr-dialog')
+                    confirm.wait_for(state='visible')
+                    confirm.locator('.pr-dialog-button.primary').click()
                     expect(page.locator('#jobState')).to_contain_text('任务 #3',timeout=18000)
                     with auth_db(portal.auth_path) as db:
                         count=db.execute('SELECT COUNT(*) FROM portal_jobs WHERE account_id=?',(user['id'],)).fetchone()[0]

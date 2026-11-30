@@ -225,7 +225,7 @@ def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeou
         raise ModelServiceError('MODEL_RESPONSE_INVALID', '模型服务返回格式异常，请检查模型设置并重试。') from exc
     try:
         if isinstance(raw,dict) and isinstance(raw.get('error'),dict):
-            error_type=str(raw['error'].get('type') or raw['error'].get('code') or '').lower()
+            error_type=(str(raw['error'].get('type') or '')+' '+str(raw['error'].get('code') or '')).lower()
             if 'auth' in error_type or 'invalid_api_key' in error_type or 'unauthorized' in error_type:
                 raise ModelServiceError('MODEL_AUTH','服务商返回认证失败。请检查当前 API Key。')
             if 'permission' in error_type:

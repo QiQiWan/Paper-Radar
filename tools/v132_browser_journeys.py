@@ -130,11 +130,12 @@ def run(*,out_dir:Path,papers=1000,browser_path=None):
                     with page.expect_response(lambda r:'/api/public/papers/bulk' in r.url and r.status==200):
                         page.locator('#paperList .paper-selection input').first.check()
                         page.locator('#triageSkip').click()
+                        confirm=page.locator('dialog.pr-dialog')
+                        confirm.wait_for(state='visible')
+                        confirm.locator('.pr-dialog-button.primary').click()
                     page.locator('#paperFilter').select_option('skipped')
                     page.locator('#paperList article.paper').first.wait_for(state='visible')
                     return 'skipped papers remain recoverable'
-                # Confirmation dialog for bulk skip is browser-owned.
-                page.on('dialog',lambda d:d.accept())
                 step('skip_restore_view',skip)
                 def mobile():
                     page.set_viewport_size({'width':390,'height':844})
