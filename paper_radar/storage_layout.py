@@ -1,10 +1,12 @@
 # Copyright (c) 2026 @EatRice. SPDX-License-Identifier: MIT
 """Resolve the writable research home independently of the installation.
 
-For source installations there is no implicit migration: moving live SQLite
-files behind the user's back risks lost WAL transactions and stale OneDrive
-placeholders. The optional pointer is created only by the verified migration
-utility. Environment override is useful for managed deployments and tests.
+Source installations retain their existing workspace until an explicit migration.
+Windows desktop builds use the Windows Documents Known Folder when it is local;
+OneDrive-redirected Documents fall back to LOCALAPPDATA to protect active SQLite
+files from cloud synchronization. The previous LOCALAPPDATA workspace is copied
+to Documents by the desktop manager only after the old local service is stopped.
+Environment override is useful for managed deployments and tests.
 """
 from __future__ import annotations
 import os
@@ -35,8 +37,9 @@ def resolve_data_root(install_root: Path = INSTALL_ROOT, *, env=None,
             root = Path(raw).expanduser()
         else:
             # Existing source installations keep their original data paths.
-            # A new Windows/macOS installation stores SQLite and configuration
-            # in the per-user local application directory, not a synced code folder.
+            # A new Windows installation uses the local Documents Known Folder
+            # (or LOCALAPPDATA when Documents is OneDrive-redirected); macOS uses
+            # Application Support. Neither location is inside the app bundle.
             legacy_files = (install_root / 'settings.json',
                             install_root / 'settings.json.bak',
                             install_root / 'data' / 'papers.sqlite3')
