@@ -39,7 +39,9 @@ def _windows_documents_dir(env, home: Path) -> Path:
             shell32 = ctypes.windll.shell32
             ole32 = ctypes.windll.ole32
             shell32.SHGetKnownFolderPath.argtypes = [
-                ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                ctypes.POINTER(GUID),
+                wintypes.DWORD,
+                wintypes.HANDLE,
                 ctypes.POINTER(ctypes.c_wchar_p),
             ]
             shell32.SHGetKnownFolderPath.restype = wintypes.HRESULT
@@ -70,8 +72,6 @@ def _is_onedrive_path(path: Path, env) -> bool:
         value = str(env.get(key) or "").strip()
         if value and _is_within(path, Path(value)):
             return True
-    # Known Folder redirection can remain detectable even when OneDrive's
-    # environment variables are unavailable to a GUI-launched application.
     return any(
         part.casefold() == "onedrive" or part.casefold().startswith("onedrive -")
         for part in Path(path).parts
@@ -90,7 +90,9 @@ def legacy_user_data_dir(*, env=None, home: Path | None = None) -> Path:
     return (base / "Paper-Radar").resolve()
 
 
-def user_data_dir(*, platform: str | None = None, env=None, home: Path | None = None) -> Path:
+def user_data_dir(
+    *, platform: str | None = None, env=None, home: Path | None = None
+) -> Path:
     env = os.environ if env is None else env
     platform = sys.platform if platform is None else platform
     home = Path.home() if home is None else Path(home)
@@ -103,23 +105,94 @@ def user_data_dir(*, platform: str | None = None, env=None, home: Path | None = 
     if platform == "win32":
         documents = _windows_documents_dir(env, home)
         if _is_onedrive_path(documents, env):
-            # Active SQLite files should not be synchronized while the app is
-            # running. LOCALAPPDATA is per-user and independent of app updates.
+            # SQLite files should not be synchronized while the app is running.
             return legacy_user_data_dir(env=env, home=home)
         return (documents / "Paper-Radar").resolve()
     if platform == "darwin":
         return (home / "Library" / "Application Support" / "Paper-Radar").resolve()
-    return (Path(env.get("XDG_DATA_HOME") or home / ".local" / "share") / "paper-radar").resolve()
+    return (
+        Path(env.get("XDG_DATA_HOME") or home / ".local" / "share") / "paper-radar"
+    ).resolve()
 
 
 def _local_service_active() -> bool:
-    """Conservatively avoid moving a workspace while any local service is listening."""
+    """Conservatively avoid moving a workspace while a local service is listening."""
     for port in range(8765, 8777):
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.04):
                 return True
         except OSError:
             continue
+    return False
+
+
+def _acquire_file_lock(path: Path):
+    """Acquire a non-blocking cross-process lock; return its open file or None."""
+    path = Path(path)
+    try:
+        if path.is_symlink():
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                if not stream.read(1):
+                    stream.seek(0)
+                    stream.write(b"0")
+                    stream.flush()
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return stream
+        except (OSError, ImportError):
+            stream.close()
+            return None
+    except OSError:
+        return None
+
+
+def _release_file_lock(stream) -> None:
+    if stream is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    except (OSError, ImportError):
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _file_lock_is_held(path: Path) -> bool:
+    """Check the OS lock, not file existence: running.lock persists after tasks."""
+    path = Path(path)
+    try:
+        if not os.path.lexists(path):
+            return False
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    stream = _acquire_file_lock(path)
+    if stream is None:
+        return True
+    _release_file_lock(stream)
     return False
 
 
@@ -134,17 +207,19 @@ def _file_manifest(root: Path) -> dict[str, tuple[int, str]]:
         with item.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        result[item.relative_to(root).as_posix()] = (item.stat().st_size, digest.hexdigest())
+        result[item.relative_to(root).as_posix()] = (
+            item.stat().st_size,
+            digest.hexdigest(),
+        )
     return result
 
 
 def migrate_legacy_user_data(legacy_root: Path, preferred_root: Path) -> bool:
-    """Copy the old LOCALAPPDATA workspace to Documents without deleting the source.
+    """Copy the old LOCALAPPDATA workspace to Documents without deleting source.
 
-    This function is intended to run in the desktop manager's worker thread.
-    It refuses to migrate while a Paper-Radar/local service or task lock exists,
-    never merges two non-empty workspaces, verifies every copied file, and
-    leaves the original directory intact as a rollback copy.
+    The copy runs in the desktop manager's worker thread. It refuses to merge
+    workspaces or move data while the old service/task lock is active. Each
+    copied file is verified; the original directory remains as a rollback copy.
     """
     legacy = Path(legacy_root).expanduser()
     preferred = Path(preferred_root).expanduser()
@@ -155,37 +230,59 @@ def migrate_legacy_user_data(legacy_root: Path, preferred_root: Path) -> bool:
         preferred = preferred.resolve()
         if legacy == preferred or not legacy.is_dir():
             return False
-        if (legacy / "data" / "running.lock").exists() or _local_service_active():
+
+        # A separate lock serializes two simultaneous first launches. The lock
+        # lives in the user's temp directory, not in either research workspace.
+        guard_name = hashlib.sha256(
+            str(preferred).casefold().encode("utf-8")
+        ).hexdigest()[:20]
+        guard_path = Path(tempfile.gettempdir()) / f"paper-radar-migrate-{guard_name}.lock"
+        guard = _acquire_file_lock(guard_path)
+        if guard is None:
             return False
-        # Do not merge workspaces. An empty directory may have been created by
-        # module initialization before the desktop manager starts.
-        if preferred.exists():
-            if not preferred.is_dir() or any(preferred.iterdir()):
-                return False
-            preferred.rmdir()
-        for item in legacy.rglob("*"):
-            if item.is_symlink():
-                return False
-        preferred.parent.mkdir(parents=True, exist_ok=True)
-        stage = Path(tempfile.mkdtemp(
-            prefix=f".{preferred.name}.migration-", dir=str(preferred.parent)
-        ))
         try:
-            shutil.copytree(legacy, stage, dirs_exist_ok=True, copy_function=shutil.copy2)
-            if _file_manifest(legacy) != _file_manifest(stage):
-                raise OSError("workspace migration verification failed")
-            os.replace(stage, preferred)
-            return True
+            if _local_service_active():
+                return False
+            if _file_lock_is_held(legacy / "data" / "running.lock"):
+                return False
+
+            # Do not merge workspaces. An empty directory may have been created
+            # by module initialization before the desktop manager starts.
+            if preferred.exists():
+                if not preferred.is_dir() or any(preferred.iterdir()):
+                    return False
+                preferred.rmdir()
+
+            for item in legacy.rglob("*"):
+                if item.is_symlink():
+                    return False
+
+            preferred.parent.mkdir(parents=True, exist_ok=True)
+            stage = Path(
+                tempfile.mkdtemp(
+                    prefix=f".{preferred.name}.migration-",
+                    dir=str(preferred.parent),
+                )
+            )
+            try:
+                shutil.copytree(
+                    legacy, stage, dirs_exist_ok=True, copy_function=shutil.copy2
+                )
+                if _file_manifest(legacy) != _file_manifest(stage):
+                    raise OSError("workspace migration verification failed")
+                os.replace(stage, preferred)
+                return True
+            finally:
+                if stage.exists():
+                    shutil.rmtree(stage, ignore_errors=True)
         finally:
-            if stage.exists():
-                shutil.rmtree(stage, ignore_errors=True)
+            _release_file_lock(guard)
     except (OSError, ValueError, PermissionError):
         return False
 
 
 def ensure_data_dir(path: Path) -> Path:
     path = Path(path).expanduser()
-    # Reject symlink directories even if the final resolved target looks valid.
     if path.is_symlink():
         raise ValueError("Refusing symlinked application data directory")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)

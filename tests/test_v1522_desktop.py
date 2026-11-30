@@ -75,17 +75,57 @@ def test_workspace_migration_copies_and_verifies_without_deleting_source(tmp_pat
 
 
 def test_workspace_migration_refuses_active_task(tmp_path, monkeypatch):
+    import subprocess
+    import sys
     import paper_radar.desktop_paths as paths
 
     monkeypatch.setattr(paths, "_local_service_active", lambda: False)
     legacy = tmp_path / "old"
     preferred = tmp_path / "Documents" / "Paper-Radar"
     (legacy / "data").mkdir(parents=True)
-    (legacy / "data" / "running.lock").write_text("busy", encoding="utf-8")
+    lock_path = legacy / "data" / "running.lock"
+    lock_path.write_bytes(b"0")
     (legacy / "settings.json").write_text("{}", encoding="utf-8")
 
-    assert migrate_legacy_user_data(legacy, preferred) is False
-    assert not preferred.exists()
+    code = (
+        "from pathlib import Path; import sys; "
+        "from paper_radar.desktop_paths import _acquire_file_lock; "
+        "lock = _acquire_file_lock(Path(sys.argv[1])); "
+        "print('LOCKED' if lock else 'FAILED', flush=True); "
+        "sys.stdin.read(1)"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(lock_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout.readline().strip() == "LOCKED"
+        assert migrate_legacy_user_data(legacy, preferred) is False
+        assert not preferred.exists()
+        assert (legacy / "settings.json").exists()
+    finally:
+        if process.stdin:
+            process.stdin.write("\\n")
+            process.stdin.flush()
+        process.wait(timeout=5)
+
+
+def test_workspace_migration_ignores_stale_unlocked_running_lock(tmp_path, monkeypatch):
+    import paper_radar.desktop_paths as paths
+
+    monkeypatch.setattr(paths, "_local_service_active", lambda: False)
+    legacy = tmp_path / "old"
+    preferred = tmp_path / "Documents" / "Paper-Radar"
+    (legacy / "data").mkdir(parents=True)
+    # core.single_instance leaves this file on disk after releasing the OS lock.
+    (legacy / "data" / "running.lock").write_bytes(b"0")
+    (legacy / "settings.json").write_text("{}", encoding="utf-8")
+
+    assert migrate_legacy_user_data(legacy, preferred) is True
+    assert (preferred / "settings.json").exists()
     assert (legacy / "settings.json").exists()
 
 

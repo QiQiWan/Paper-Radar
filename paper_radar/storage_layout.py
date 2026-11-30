@@ -37,8 +37,9 @@ def resolve_data_root(install_root: Path = INSTALL_ROOT, *, env=None,
             root = Path(raw).expanduser()
         else:
             # Existing source installations keep their original data paths.
-            # A new Windows/macOS installation stores SQLite and configuration
-            # in the per-user local application directory, not a synced code folder.
+            # A new Windows installation uses the local Documents Known Folder
+            # (or LOCALAPPDATA when Documents is OneDrive-redirected); macOS uses
+            # Application Support. Neither location is inside the app bundle.
             legacy_files = (install_root / 'settings.json',
                             install_root / 'settings.json.bak',
                             install_root / 'data' / 'papers.sqlite3')
