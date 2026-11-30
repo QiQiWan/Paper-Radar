@@ -931,14 +931,14 @@
       const pre=await api('/api/public/model/preflight?action=experiments');
       if(!pre.available){
         await refreshPortalAiStatus();
-        const offline=window.confirm('服务器尚未配置 AI 模型密钥。\n\n点击“确定”：本次继续使用普通 PDF 解析，不会发送论文给云模型。\n点击“取消”：前往设置查看模型连接方法。');
+        const offline=await PRDialogs.confirm('服务器尚未配置 AI 模型密钥。\n\n选择“继续普通解析”不会发送论文给云模型；选择取消可前往设置查看模型连接方法。',{title:'模型服务尚未配置',confirmText:'继续普通解析',cancelText:'前往设置'});
         if(!offline){navigate('account');return false;}
         extra={...extra,cloud_analysis:false};
         alertUser('这次已切换为普通 PDF 解析，AI 连接好后会自动提示可用。');
       }else{
       const cost=pre.estimate?.estimated_cost;
       const price=cost?`根据管理员填写的单价，估计约 $${cost.min}–$${cost.max}，以实际账单为准。`:'管理员未提供有效模型单价，暂时无法预估费用。';
-      const ok=window.confirm(`此次任务可能向 ${pre.destination_host||'管理员配置的模型服务'} 发送论文实验段落或表格文本。${price}\n是否授权此次传输并提交任务？`);
+      const ok=await PRDialogs.confirm(`此次任务可能向 ${pre.destination_host||'管理员配置的模型服务'} 发送论文实验段落或表格文本。${price}\n是否授权此次传输并提交任务？`,{title:'确认发送论文实验内容',confirmText:'授权并提交'});
       if(!ok)return;
       extra={...extra,confirm_cloud_data_transfer:true};
       }
@@ -1061,8 +1061,8 @@
   async function doBulkTriage(action){
     const ids=[...triageSelected];if(!ids.length)return;
     if(ids.length>100){alertUser('每次最多处理 100 篇。',true);return;}
-    if(['skip','done'].includes(action) && !window.confirm(
-      `确定将 ${ids.length} 篇论文${action==='skip'?'设为“暂不关注”':'标记为“已读完”'}？`))return;
+    if(['skip','done'].includes(action) && !await PRDialogs.confirm(
+      `确定将 ${ids.length} 篇论文${action==='skip'?'设为“暂不关注”':'标记为“已读完”'}？`,{title:'批量调整文献状态',confirmText:'确认处理'}))return;
     for(const id of ['triageStar','triageSkip','triageDone','triageClear'])$(id).disabled=true;
     try{
       const result=await api('/api/public/papers/bulk','POST',{

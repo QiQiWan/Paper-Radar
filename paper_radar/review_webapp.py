@@ -24,7 +24,8 @@ from . import review_store as store
 
 ROOT=Path(__file__).resolve().parent.parent
 STATIC=Path(__file__).resolve().parent/'static'
-ALLOWED_ASSETS={'/review.css':'review.css','/review.js':'review.js'}
+ALLOWED_ASSETS={'/review.css':'review.css','/review.js':'review.js',
+                '/dialogs.css':'dialogs.css','/dialogs.js':'dialogs.js'}
 
 
 class ReviewServer(ThreadingHTTPServer):

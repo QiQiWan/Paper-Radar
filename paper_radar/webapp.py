@@ -26,8 +26,9 @@ from .core import (APP_ROOT, APP_CONFIG, DB_FILE, LOCK_FILE, single_instance, re
 from .config_safety import config_health, assert_primary_healthy, initialize_fresh_workspace
 from .storage_health import is_storage_exception, storage_failure, healthy
 from .migrations import MigrationError
-from .cloud_api import (PRESETS, PROVIDER_INFO, get_api_key, save_api_key, clear_api_key,
-                        test_connection, get_balance, ModelServiceError, CredentialError)
+from .cloud_api import (PRESETS, PROVIDER_INFO, get_api_key, get_api_key_with_source,
+                        save_api_key, clear_api_key, test_connection, get_balance,
+                        ModelServiceError, CredentialError)
 from .provider_usage import read_usage
 from .model_governance import readiness as model_readiness, estimate as estimate_model, describe_failure
 from .sources.credentials import credential_state, save_credential, get_credential
@@ -570,7 +571,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
-            elif route in {'/app.css', '/settings.css', '/ux_v147.css', '/ux_v149.css', '/ui_polish.css', '/app.js', '/evidence_batch_workbench.js', '/evidence_batch.css', '/reading_links.js', '/math_render.js', '/trace_workbench.js', '/inquiry_workbench.js', '/research_program.js', '/research_program.css', '/ui_state.js', '/guide.css'}:
+            elif route in {'/app.css', '/dialogs.css', '/dialogs.js', '/settings.css', '/ux_v147.css', '/ux_v149.css', '/ui_polish.css', '/app.js', '/evidence_batch_workbench.js', '/evidence_batch.css', '/reading_links.js', '/math_render.js', '/trace_workbench.js', '/inquiry_workbench.js', '/research_program.js', '/research_program.css', '/ui_state.js', '/guide.css'}:
                 self.file_response(STATIC / route.lstrip('/'))
             elif route.startswith('/guide/assets/'):
                 from .help_pages import guide_asset
@@ -1520,6 +1521,38 @@ class Handler(BaseHTTPRequestHandler):
             elif route == '/api/key/remove':
                 clear_api_key(read_config()['api_provider'])
                 self.respond(200, {'ok':True})
+            elif route == '/api/model/test':
+                if set(data) != {'confirm_remote_test'} or data.get('confirm_remote_test') is not True:
+                    raise ValueError('连接测试会向服务商发送固定测试文本，请先确认。')
+                cfg=read_config()
+                provider=str(cfg.get('api_provider') or '')
+                model=str(cfg.get('api_model') or '')
+                host=urlsplit(str(cfg.get('api_base_url') or '')).hostname or ''
+                key,key_source=get_api_key_with_source(provider)
+                if not key:
+                    self.respond(422,{'ok':False,'error':'尚未找到当前服务商的 API Key。请保存密钥后重试。',
+                                      'code':'MODEL_KEY_MISSING','provider':provider,'model':model,
+                                      'destination_host':host,'credential_source':'missing'})
+                    return
+                started=time.monotonic()
+                try:
+                    reply=test_connection(cfg,key=key)
+                except ModelServiceError as exc:
+                    request_id=DIAGNOSTICS.record('model_connection_test',severity='error',
+                        method='POST',route=route,code=exc.code,task='test_api',
+                        detail='provider='+provider+';host='+host,error=exc)
+                    self.respond(424,{'ok':False,'error':str(exc),'code':exc.code,
+                        'request_id':request_id,'provider':provider,'model':model,
+                        'destination_host':host,'credential_source':key_source,
+                        'latency_ms':round((time.monotonic()-started)*1000)})
+                    return
+                elapsed=round((time.monotonic()-started)*1000)
+                DIAGNOSTICS.record('model_connection_test',method='POST',route=route,
+                    code='MODEL_CONNECTION_OK',task='test_api',
+                    detail='provider='+provider+';host='+host,duration_ms=elapsed)
+                self.respond(200,{'ok':True,'provider':provider,'model':model,
+                    'destination_host':host,'credential_source':key_source,
+                    'latency_ms':elapsed,'reply':reply})
             elif route == '/api/job':
                 mode = str(data.get('mode','search'))
                 if mode not in {'search','search_all','export','export_all','test_api','download','index_fulltext','analyze_fulltext','analyze_experiments','export_experiments','synthesis'}:

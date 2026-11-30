@@ -67,8 +67,9 @@ window.PRReading = (() => {
   async function share(){
     const link=window.location.href;
     if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(link);return link;}
-    // Explicit fallback: user can copy the selected URL from this prompt.
-    window.prompt('复制当前页面链接',link);return link;
+    // Clipboard fallback stays inside the page; no browser prompt is shown.
+    await window.PRDialogs.copyText(link,{title:'复制当前页面链接',message:'剪贴板权限不可用时，可在下方选择链接并手动复制。'});
+    return link;
   }
   const localHelp={home:'quickstart',dashboard:'quickstart',library:'triage',tasks:'usage',following:'following',inquiry:'inquiry',reports:'reading#reports',
     settings:'model',zotero:'zotero',downloads:'sources'};

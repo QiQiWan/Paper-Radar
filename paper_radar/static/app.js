@@ -222,7 +222,7 @@ function openUpdatePrompt(){
 async function confirmAndInstall(){
   if(!latestUpdateTag){notice('请先检查正式更新版本',true);return}
   const msg='将安装 '+latestUpdateTag+'。本地服务会等待当前科研任务结束，随后停止并重启。\n请先保存其他应用中的工作，更新期间网页会暂时断开。确定继续吗？';
-  if(!window.confirm(msg))return;
+  if(!await PRDialogs.confirm(msg,{title:'确认安装更新',confirmText:'确认安装'}))return;
   try{
     const out=await api('/api/update/install',{confirm:true,tag_name:latestUpdateTag});
     try{sessionStorage.setItem('paper-radar-updating-from',config?.version||document.title)}catch{}
@@ -358,7 +358,7 @@ async function api(url, body=null){
         document.getElementById('runtimeErrorFix').hidden=res.status!==424;
       }
     }
-    const error=new Error(message);error.status=res.status;error.request_id=id;error.code=data.code||'';throw error;
+    const error=new Error(message);error.status=res.status;error.request_id=id;error.code=data.code||'';error.data=data;throw error;
   }
   return data;
 }
@@ -573,8 +573,8 @@ async function fulltextTask(mode){
   if(!activeFulltextId||fulltextWaiting)return;
   const pid=activeFulltextId;
   if(mode!=='index_fulltext'&&!$('llmConsent').checked){notice('请先在设置 → 模型服务中确认原文发送授权。',true);return}
-  if(mode==='analyze_experiments'&&!confirm('将本地 PDF 中最多16个选定原文片段发送至当前模型服务商，提取实验结果并产生可能的调用费用。需要人工核对原文表格。继续？'))return;
-  if(mode==='analyze_fulltext'&&!confirm('将本地 PDF 中最多12个选定正文片段发送至当前配置的大模型服务商，可能产生调用费用。继续？'))return;
+  if(mode==='analyze_experiments'&&!await PRDialogs.confirm('将本地 PDF 中最多16个选定原文片段发送至当前模型服务商，提取实验结果并产生可能的调用费用。需要人工核对原文表格。继续？',{title:'确认发送实验原文',confirmText:'继续发送'}))return;
+  if(mode==='analyze_fulltext'&&!await PRDialogs.confirm('将本地 PDF 中最多12个选定正文片段发送至当前配置的大模型服务商，可能产生调用费用。继续？',{title:'确认发送论文片段',confirmText:'继续发送'}))return;
   try{
     await api('/api/job',{mode,ids:[pid],confirm_data_transfer:mode==='analyze_fulltext'||mode==='analyze_experiments'});
     fulltextWaiting=true;
@@ -611,7 +611,7 @@ async function askCurrentPaper(){
   if(question.length<5){target.textContent='请先输入至少五个字符的研究问题。';return}
   const state=getLocalModelState();
   if(ai&&!state.ready){target.textContent='AI 尚未连接，下面可先使用原文定位。请连接模型或取消 AI 选项。';openAiSetup();return}
-  if(ai&&!confirm('本次将发送你的研究问题和最多六段已检索到的 PDF 原文给模型服务商，可能产生费用。是否继续？'))return;
+  if(ai&&!await PRDialogs.confirm('本次将发送你的研究问题和最多六段已检索到的 PDF 原文给模型服务商，可能产生费用。是否继续？',{title:'确认 AI 辅助问答',confirmText:'同意并继续'}))return;
   button.disabled=true;target.textContent='正在寻找与问题相关的 PDF 原文…';
   try{
     const result=await api('/api/fulltext/ask',{paper_id:id,question,use_model:ai,confirm_transfer:ai});
@@ -931,7 +931,11 @@ async function saveSearchOnly(){
 }
 async function job(mode){
   const search=['search','search_all'].includes(mode);
-  if(mode==='test_api'&&!confirm('连接测试会向当前模型服务商发送固定测试文字，可能产生费用。继续吗？'))return;
+  if(mode==='test_api'){
+    if(!await PRDialogs.confirm('连接测试会向当前模型服务商发送固定测试文字，可能产生费用。继续吗？',{title:'测试模型连接',confirmText:'开始测试'}))return;
+    await performModelConnectionTest({saveFirst:false});
+    return;
+  }
   try{
     if(search)await saveSearchOnly();
     // Export, synthesis and API tests use the settings already saved by the user.
@@ -980,6 +984,41 @@ function openAiSetup(){
   const target=getLocalModelState().keySaved?$('llmConsent'):$('apiKey');
   $('settings-ai').scrollIntoView({behavior:'smooth',block:'start'});
   if(target)target.focus({preventScroll:true});
+}
+async function performModelConnectionTest({saveFirst=false,button=null,output=null}={}){
+  const status=$('modelStatusText'),failure=$('modelFailureHelp');
+  const oldText=button?.textContent;
+  if(button){button.disabled=true;button.textContent='正在测试连接…'}
+  if(status)status.textContent='正在向服务商发送固定测试文本，请稍候…';
+  if(output)output.textContent='正在测试连接…';
+  if(failure)failure.hidden=true;
+  try{
+    if(saveFirst)await saveAiOnly({silent:true});
+    const result=await api('/api/model/test',{confirm_remote_test:true});
+    const source=result.credential_source==='credential_manager'?'系统凭据管理器':'环境变量';
+    const summary=`连接成功 · ${result.provider} / ${result.model} · ${result.destination_host} · ${result.latency_ms} ms · 密钥来源：${source}`;
+    if(status)status.textContent=summary;
+    if(output)output.textContent=summary+'；服务端回复：'+(result.reply||'连接成功');
+    if(failure)failure.hidden=true;
+    await PRDialogs.alert(summary+'\n测试回复：'+(result.reply||'连接成功'),{title:'模型连接成功'});
+    return result;
+  }catch(error){
+    const data=error.data||{};
+    const provider=data.provider||config?.config?.api_provider||$('apiProvider')?.value||'当前服务商';
+    const model=data.model||config?.config?.api_model||$('apiModel')?.value||'未填写';
+    const host=data.destination_host||'未识别接口地址';
+    const source=data.credential_source==='credential_manager'?'系统凭据管理器':data.credential_source==='environment'?'环境变量':'未确认';
+    const code=error.code||data.code||'MODEL_TEST_FAILED';
+    const requestId=error.request_id||data.request_id||'';
+    const detail=`连接失败 · ${provider} / ${model} · ${host}\n错误代码：${code}\n原因：${error.message}\n密钥来源：${source}`+(requestId?'\n错误编号：'+requestId:'');
+    if(status)status.textContent=detail.replaceAll('\n','；');
+    if(output)output.textContent=detail;
+    if(failure){failure.hidden=false;failure.textContent=detail}
+    await PRDialogs.alert(detail,{title:'模型连接失败'});
+    return null;
+  }finally{
+    if(button){button.disabled=false;button.textContent=oldText||'测试连接'}
+  }
 }
 async function saveAiOnly({silent=false}={}){
   const c={ai_enabled:$('aiEnabled').checked,ai_rerank_enabled:$('aiRerankEnabled').checked,
@@ -1491,11 +1530,8 @@ async function scheduleAction(action){try{
     el('modelWizardProvider').onchange=providerChanged;
     el('modelWizardReveal').onclick=()=>{const f=el('modelWizardKey');f.type=f.type==='password'?'text':'password'};
     el('modelWizardTest').onclick=async()=>{
-      if(!window.confirm('连接测试会向模型服务商发送一句固定文字，可能产生少量费用。确认执行吗？'))return;
-      const button=el('modelWizardTest');button.disabled=true;
-      try{await api('/api/job',{mode:'test_api',confirm_remote_test:true});el('modelWizardMessage').textContent='测试任务已提交。可在任务记录查看结果；这不代表已经测试成功。';}
-      catch(err){el('modelWizardMessage').textContent='无法提交测试：'+err.message}
-      finally{button.disabled=false;}
+      if(!await PRDialogs.confirm('连接测试会向模型服务商发送一句固定文字，可能产生少量费用。确认执行吗？',{title:'测试模型连接',confirmText:'开始测试'}))return;
+      await performModelConnectionTest({saveFirst:false,button:el('modelWizardTest'),output:el('modelWizardMessage')});
     };
     el('openModelWizardAdvanced').onclick=show;
     el('followWizardClose').onclick=()=>el('followScheduleWizard').close();
@@ -1552,9 +1588,9 @@ window.addEventListener('DOMContentLoaded',()=>{
   hook('aiPlanRequest',planResearchKeywords);
   hook('aiPlanApply',applyResearchPlan);
   $('activeTopic').addEventListener('change',e=>topicAction('switch',e.target.value));
-  hook('createTopic',()=>{const name=prompt('新研究主题名称（不同主题分别保存检索参数）：');if(name!==null&&name.trim())topicAction('create','',name.trim())});
-  hook('renameTopic',()=>{const id=$('activeTopic').value;const name=prompt('修改研究主题名称：',$('activeTopic').selectedOptions[0]?.textContent||'');if(name!==null&&name.trim())topicAction('rename',id,name.trim())});
-  hook('deleteTopic',()=>{const id=$('activeTopic').value;if(id==='default')return;const label=$('activeTopic').selectedOptions[0]?.textContent||id;if(confirm(`删除研究主题“${label}”？该操作不会删除历史报告、论文或 PDF。`))topicAction('delete',id)});
+  hook('createTopic',async()=>{const name=await PRDialogs.prompt('新研究主题名称（不同主题分别保存检索参数）：','',{title:'新建研究主题',placeholder:'输入主题名称'});if(name!==null&&name.trim())topicAction('create','',name.trim())});
+  hook('renameTopic',async()=>{const id=$('activeTopic').value;const name=await PRDialogs.prompt('修改研究主题名称：',$('activeTopic').selectedOptions[0]?.textContent||'',{title:'重命名研究主题'});if(name!==null&&name.trim())topicAction('rename',id,name.trim())});
+  hook('deleteTopic',async()=>{const id=$('activeTopic').value;if(id==='default')return;const label=$('activeTopic').selectedOptions[0]?.textContent||id;if(await PRDialogs.confirm(`删除研究主题“${label}”？该操作不会删除历史报告、论文或 PDF。`,{title:'删除研究主题',confirmText:'删除'}))topicAction('delete',id)});
   hook('dismissUpdate',async()=>{try{await api('/api/update/dismiss',{tag_name:latestUpdateTag});snoozedUpdateTag='';await updateState();notice('已关闭当前版本的提醒，新版本发布后仍会提醒')}catch(e){notice(e.message,true)}});
   hook('snoozeUpdate',()=>{snoozedUpdateTag=latestUpdateTag;renderUpdate(latestUpdateStatus);notice('已暂缓本次提醒；顶部仍可查看版本状态。')});
   hook('installUpdate',confirmAndInstall);hook('installUpdateSettings',confirmAndInstall);
@@ -1668,15 +1704,13 @@ window.addEventListener('DOMContentLoaded',()=>{
   });
   setTaskDockExpanded(false);
   hook('runSearch',()=>job('search'));hook('runAllTopics',()=>job('search_all'));hook('refreshDownloads',loadDownloads);hook('saveDownloadSettings',async()=>{try{await save()}catch(e){notice(e.message,true)}});hook('runExport',()=>job('export'));hook('exportReports',()=>job('export'));hook('exportAll',()=>job('export_all'));hook('exportExperiments',()=>job('export_experiments'));hook('generateSynthesis',()=>job('synthesis'));hook('testApi',async()=>{
-    if(!window.confirm('连接测试会向所选模型服务发送一条固定测试文字，可能产生少量费用。继续吗？'))return;
-    try{await saveAiOnly({silent:true});await api('/api/job',{mode:'test_api',confirm_remote_test:true});
-      notice('已开始测试模型连接，结果可在任务记录中查看。');await updateState();
-    }catch(e){notice('连接测试未启动：'+e.message,true)}
+    if(!await PRDialogs.confirm('连接测试会向所选模型服务发送一条固定测试文字，可能产生少量费用。继续吗？',{title:'测试模型连接',confirmText:'保存并测试'}))return;
+    await performModelConnectionTest({saveFirst:true,button:$('testApi')});
   });hook('saveSettings',async()=>{try{await save()}catch(e){notice(e.message,true)}});hook('saveAiSettings',async()=>{try{await saveAiOnly()}catch(e){notice(e.message,true)}});
   hook('storageRefresh',async()=>{await updateState();await refreshStorageHealth()});
   hook('storageRetry',async()=>{await updateState();await refreshStorageHealth()});
   hook('libraryMore',()=>loadLibrary(true));hook('downloadFilter',loadDownloads);hook('installTask',()=>scheduleAction('install'));hook('removeTask',()=>scheduleAction('remove'));hook('triggerTask',()=>scheduleAction('run'));
-  hook('removeKey',async()=>{if(!confirm('删除当前服务商保存的 API Key？'))return;try{await api('/api/key/remove',{});$('keyState').textContent='尚未保存 API Key';const latest=await api('/api/state');setSettings(latest);refreshModelPreflight();notice('API Key 已删除')}catch(e){notice(e.message,true)}});
+  hook('removeKey',async()=>{if(!await PRDialogs.confirm('删除当前服务商保存的 API Key？',{title:'删除 API Key',confirmText:'删除'}))return;try{await api('/api/key/remove',{});$('keyState').textContent='尚未保存 API Key';const latest=await api('/api/state');setSettings(latest);refreshModelPreflight();notice('API Key 已删除')}catch(e){notice(e.message,true)}});
   hook('openFolder',async()=>{try{await api('/api/folder',{});}catch(e){notice(e.message,true)}});
   async function refreshHistory(){try{const info=await api('/api/history?scope=topic');const rows=info.runs||[];$('historyList').innerHTML=rows.length?rows.slice(0,10).map(r=>{const x=r.summary||{};const label=r.state==='success'?'完成':r.state==='partial'?'部分完成':'失败';return `<div class="history-row"><span>${escape((r.finished_at||'').slice(0,16).replace('T',' '))}</span><strong>${escape(r.topic_id)} · ${label}</strong><span>${r.state==='success'?`收录 ${Number(x.retrieved||0)} · 新增 ${Number(x.new||0)}`:escape(r.error||'执行失败')}</span></div>`}).join(''):'<div class="empty">暂无当前主题的运行记录</div>'}catch(err){$('historyList').textContent=err.message}}
   async function downloadRuntimeDiagnostics(){
@@ -1722,7 +1756,7 @@ window.addEventListener('DOMContentLoaded',()=>{
     }catch(e){$('diagnosticSummary').textContent='运行概况暂不可用';notice(e.message,true)}
   }
   hook('runtimeErrorDownload',downloadRuntimeDiagnostics);hook('runtimeErrorClose',()=>{$('runtimeErrorBanner').hidden=true});hook('runtimeErrorFix',openAiSetup);
-  hook('refreshLogs',refreshLogs);hook('downloadRuntimeLogsTop',downloadRuntimeDiagnostics);hook('downloadRuntimeLogsSettings',downloadRuntimeDiagnostics);hook('downloadRuntimeLogsDock',downloadRuntimeDiagnostics);hook('taskViewRefresh',loadTaskView);hook('refreshHistory',refreshHistory);refreshHistory();$('logSource').addEventListener('change',refreshLogs);hook('shutdown',async()=>{if(!confirm('关闭本地工作台？系统定时任务仍会保留。'))return;await api('/api/shutdown',{});notice('本地工作台已退出，可以关闭此页面。')});
+  hook('refreshLogs',refreshLogs);hook('downloadRuntimeLogsTop',downloadRuntimeDiagnostics);hook('downloadRuntimeLogsSettings',downloadRuntimeDiagnostics);hook('downloadRuntimeLogsDock',downloadRuntimeDiagnostics);hook('taskViewRefresh',loadTaskView);hook('refreshHistory',refreshHistory);refreshHistory();$('logSource').addEventListener('change',refreshLogs);hook('shutdown',async()=>{if(!await PRDialogs.confirm('关闭本地工作台？系统定时任务仍会保留。',{title:'关闭工作台',confirmText:'关闭'}))return;await api('/api/shutdown',{});notice('本地工作台已退出，可以关闭此页面。')});
   $('apiProvider').addEventListener('change',()=>{const preset=providers[$('apiProvider').value];if(preset){$('apiBase').value=preset[0];$('apiModel').value=preset[1]}$('apiKey').value='';$('keyState').textContent='切换服务商后请保存或填写新密钥';refreshProviderLabels();refreshAiSetupState()});
   $('libraryScope').addEventListener('change',()=>{selectedPapers.clear();if($('libraryScope').value==='all'&&['inbox','skipped','actionable'].includes($('libraryFilter').value))$('libraryFilter').value='all';syncLocalLink({push:true});loadLibrary();loadRecent()});
   $('libraryGroup').addEventListener('change',()=>{renderLibraryGroups();syncLocalLink({push:true})});
@@ -1820,7 +1854,7 @@ window.addEventListener('DOMContentLoaded',()=>{
     if(!ids.length){notice('请先勾选要处理的论文',true);return;}
     if(ids.length>100){notice('每次最多批量处理 100 篇',true);return;}
     if($('libraryScope').value!=='topic'){notice('批量操作只支持当前研究主题，请先把论文范围切换为“当前研究主题”',true);return;}
-    if(action==='skip'&&!confirm(`将 ${ids.length} 篇论文标为暂不关注？`))return;
+    if(action==='skip'&&!await PRDialogs.confirm(`将 ${ids.length} 篇论文标为暂不关注？`,{title:'批量调整文献状态',confirmText:'确认处理'}))return;
     try{
       const result=await api('/api/papers/bulk',{paper_ids:ids,action});
       await loadLibrary();
@@ -1877,7 +1911,7 @@ $('zoteroSyncPreview').addEventListener('click',async()=>{
 });
 $('zoteroSyncConfirm').addEventListener('click',async()=>{
   const plan=zoteroNotePreview;if(!plan)return;
-  if(!confirm(`在 Zotero「${plan.zotero_title}」下新建一条阅读笔记？不会覆盖已有条目。`))return;
+  if(!await PRDialogs.confirm(`在 Zotero「${plan.zotero_title}」下新建一条阅读笔记？不会覆盖已有条目。`,{title:'写入 Zotero 笔记',confirmText:'确认写入'}))return;
   $('zoteroSyncConfirm').disabled=true;
   try{
     const result=await api('/api/zotero/web-sync',{paper_id:plan.paper_id,stage:'confirm',
@@ -1898,7 +1932,7 @@ $('zoteroPullPreview').addEventListener('click',async()=>{
 });
 $('zoteroPullConfirm').addEventListener('click',async()=>{
   const plan=zoteroPullPlan;if(!plan)return;
-  if(!confirm('确认将预览的 Zotero 笔记添加到本地论文笔记？已有内容会保留。'))return;
+  if(!await PRDialogs.confirm('确认将预览的 Zotero 笔记添加到本地论文笔记？已有内容会保留。',{title:'导入 Zotero 笔记',confirmText:'确认导入'}))return;
   $('zoteroPullConfirm').disabled=true;
   try{
     const result=await api('/api/zotero/web-sync',{

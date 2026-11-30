@@ -61,33 +61,70 @@ def _credential_backend():
         raise CredentialError("无法读取 API Key。请重新运行启动脚本安装依赖。") from exc
 
 
-def get_api_key(provider: str) -> str:
-    override = (os.getenv("PAPER_RADAR_API_KEY") or os.getenv("PAPERRADAR_API_KEY") or os.getenv("LITERATURE_TRACKER_API_KEY") or "").strip()
-    if override:
-        return override
+def normalize_api_key(value: str) -> str:
+    """Accept a raw key or a copied 'Bearer <key>' value; never persist the prefix."""
+    key = str(value or '').strip()
+    for _ in range(2):
+        if key[:7].lower() == 'bearer ':
+            key = key[7:].strip()
+        if len(key) >= 2 and key[0] == key[-1] and key[0] in ('"', "'"):
+            key = key[1:-1].strip()
+    if any(ch.isspace() or ord(ch) < 32 for ch in key):
+        raise ValueError('API Key 含有空白或控制字符，请只粘贴密钥本身。')
+    return key
+
+
+def _environment_api_key() -> str:
+    for name in ('PAPER_RADAR_API_KEY','PAPERRADAR_API_KEY','LITERATURE_TRACKER_API_KEY'):
+        value = os.getenv(name)
+        if value and value.strip():
+            try:
+                key=normalize_api_key(value)
+            except ValueError as exc:
+                raise CredentialError('环境变量中的模型 API Key 格式不正确。') from exc
+            if key:return key
+    return ''
+
+
+def get_api_key_with_source(provider: str) -> tuple[str, str]:
+    """Prefer the key saved through this UI; environment keys are fallback only.
+
+    This prevents a stale process environment variable from silently shadowing
+    a newer key that the user has just saved in the OS credential manager.
+    """
     try:
         keyring = _credential_backend()
-        key = (keyring.get_password(SERVICE, provider) or "").strip()
+        key = (keyring.get_password(SERVICE, provider) or '').strip()
         if not key and provider == 'OpenAI / ChatGPT API':
             key = (keyring.get_password(SERVICE, 'OpenAI') or '').strip()
         if not key:
             for legacy in LEGACY_SERVICES:
-                key = (keyring.get_password(legacy, provider) or "").strip()
+                key = (keyring.get_password(legacy, provider) or '').strip()
                 if key:
                     break
-        return key
+        if key:
+            return normalize_api_key(key), 'credential_manager'
     except Exception as exc:
-        raise CredentialError("无法读取系统保存的 API Key。请检查凭据管理器。") from exc
+        environment_key = _environment_api_key()
+        if environment_key:
+            return environment_key, 'environment'
+        raise CredentialError('无法读取系统保存的 API Key。请检查凭据管理器。') from exc
+    environment_key = _environment_api_key()
+    return (environment_key, 'environment') if environment_key else ('', 'missing')
+
+
+def get_api_key(provider: str) -> str:
+    return get_api_key_with_source(provider)[0]
 
 
 def save_api_key(provider: str, value: str) -> None:
-    value = value.strip()
+    value = normalize_api_key(value)
     if not value:
         return
     try:
         _credential_backend().set_password(SERVICE, provider, value)
     except Exception as exc:
-        raise CredentialError("无法保存 API Key。请检查系统凭据管理器。") from exc
+        raise CredentialError('无法保存 API Key。请检查系统凭据管理器。') from exc
 
 
 def clear_api_key(provider: str) -> None:
@@ -118,8 +155,10 @@ def completion_endpoint(base_url: str) -> str:
 def _safe_error(exc: error.HTTPError) -> str:
     # Avoid echoing server responses, which might contain request details.
     status = exc.code
-    if status in (401, 403):
-        return "API Key 无效或没有访问权限（HTTP %d）。" % status
+    if status == 401:
+        return 'API Key 未通过认证（HTTP 401）。请确认这是服务商 API 平台创建的密钥。'
+    if status == 403:
+        return '服务商拒绝当前访问（HTTP 403）。请检查账号权限、模型权限或 IP 访问策略。'
     if status == 402:
         return "API 余额或计费状态异常（HTTP 402）。"
     if status == 429:
@@ -139,7 +178,8 @@ def _anthropic_endpoint(base_url: str) -> str:
 
 
 def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeout=45,
-                    system_prompt: str | None = None, max_tokens: int = 900) -> str:
+                    system_prompt: str | None = None, max_tokens: int = 900,
+                    thinking: str | None = None) -> str:
     provider = config.get("api_provider", "DeepSeek")
     key = (key if key is not None else get_api_key(provider)).strip()
     if not key:
@@ -162,6 +202,8 @@ def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeou
         endpoint = completion_endpoint(config.get('api_base_url',''))
         payload = {"model":model, "messages":[{"role":"system","content":system_prompt},
                    {"role":"user","content":prompt}], "stream":False, "max_tokens":max_tokens}
+        if provider == 'DeepSeek' and thinking in ('enabled','disabled'):
+            payload['thinking'] = {'type':thinking}
         headers = {"Content-Type":"application/json", "Authorization":"Bearer " + key,
                    "User-Agent":f"Paper-Radar/{__version__}"}
     req = request.Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
@@ -171,7 +213,8 @@ def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeou
             raw = json.loads(resp.read(1024*1024).decode('utf-8'))
     except error.HTTPError as exc:
         raise ModelServiceError(
-            ('MODEL_AUTH' if exc.code in (401,403) else
+            ('MODEL_AUTH' if exc.code==401 else
+             'MODEL_PERMISSION' if exc.code==403 else
              'MODEL_BILLING' if exc.code==402 else
              'MODEL_RATE_LIMIT' if exc.code==429 else
              'MODEL_CONFIG' if exc.code in (400,404) else 'MODEL_PROVIDER_ERROR'),
@@ -181,17 +224,28 @@ def chat_completion(config: dict, prompt: str, *, key: str | None = None, timeou
     except (ValueError, UnicodeDecodeError) as exc:
         raise ModelServiceError('MODEL_RESPONSE_INVALID', '模型服务返回格式异常，请检查模型设置并重试。') from exc
     try:
+        if isinstance(raw,dict) and isinstance(raw.get('error'),dict):
+            error_type=str(raw['error'].get('type') or raw['error'].get('code') or '').lower()
+            if 'auth' in error_type:
+                raise ModelServiceError('MODEL_AUTH','服务商返回认证失败。请检查当前 API Key。')
+            if 'permission' in error_type:
+                raise ModelServiceError('MODEL_PERMISSION','服务商拒绝当前账号或模型的访问权限。')
+            raise ModelServiceError('MODEL_PROVIDER_ERROR','服务商返回了错误响应，请检查模型配置或稍后重试。')
         if provider == 'Claude (Anthropic)':
             result='\n'.join(part.get('text','') for part in raw.get('content',[]) if isinstance(part,dict) and part.get('type')=='text').strip()
             usage=raw.get('usage') or {}
             input_tokens=usage.get('input_tokens',0)
             output_tokens=usage.get('output_tokens',0)
         else:
-            content = raw['choices'][0]['message']['content']
+            choice = (raw.get('choices') or [])[0]
+            message = choice.get('message') or {}
+            content = message.get('content')
             result = ('\n'.join(part.get('text','') for part in content if isinstance(part,dict)) if isinstance(content,list) else str(content or '')).strip()
             usage=raw.get('usage') or {}
             input_tokens=usage.get('prompt_tokens',0)
             output_tokens=usage.get('completion_tokens',0)
+            if not result and message.get('reasoning_content'):
+                raise ModelServiceError('MODEL_EMPTY_RESPONSE','模型只返回了思考过程，没有生成最终回答。请关闭思考模式后重试。')
         if not result:
             raise ValueError('empty response')
         try:
@@ -232,7 +286,14 @@ def get_balance(provider: str) -> dict:
 
 
 def test_connection(config: dict, *, key: str | None = None) -> str:
-    result = chat_completion(config, "请只回复：连接成功", key=key, timeout=30)
+    provider = config.get('api_provider','DeepSeek')
+    # A connectivity probe should be cheap and deterministic. DeepSeek V4
+    # defaults to thinking mode; disabling it avoids consuming the small test
+    # output budget on reasoning without a final text response.
+    result = chat_completion(config, '请只回复：连接成功', key=key, timeout=30,
+                             system_prompt='这是 API 连通性测试。请只回复“连接成功”。',
+                             max_tokens=200,
+                             thinking='disabled' if provider == 'DeepSeek' else None)
     return result[:120]
 
 

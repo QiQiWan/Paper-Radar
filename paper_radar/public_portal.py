@@ -552,9 +552,11 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_get(self):
         if not self.guard_host():return self.send_json(403,{'error':'Host mismatch'})
         route=urlsplit(self.path).path
-        if route in ('/','/workspace','/library','/tasks','/following','/inquiry','/reports','/settings','/account','/portal.js','/portal.css','/portal_polish.css','/portal_ux_v147.css','/ux_v149.css','/reading_links.js','/math_render.js','/trace_workbench.js','/inquiry_workbench.js','/research_program.js','/research_program.css','/ui_state.js'):
+        if route in ('/','/workspace','/library','/tasks','/following','/inquiry','/reports','/settings','/account','/portal.js','/portal.css','/dialogs.js','/dialogs.css','/portal_polish.css','/portal_ux_v147.css','/ux_v149.css','/reading_links.js','/math_render.js','/trace_workbench.js','/inquiry_workbench.js','/research_program.js','/research_program.css','/ui_state.js'):
             names={name:('portal.html','text/html; charset=utf-8') for name in ('/','/workspace','/library','/tasks','/following','/inquiry','/reports','/settings','/account')}
-            names.update({'/portal.js':('portal.js','text/javascript; charset=utf-8'),
+            names.update({'/dialogs.js':('dialogs.js','text/javascript; charset=utf-8'),
+                '/dialogs.css':('dialogs.css','text/css; charset=utf-8'),
+                '/portal.js':('portal.js','text/javascript; charset=utf-8'),
                 '/portal.css':('portal.css','text/css; charset=utf-8'),
                 '/portal_polish.css':('portal_polish.css','text/css; charset=utf-8'),
                 '/portal_ux_v147.css':('portal_ux_v147.css','text/css; charset=utf-8'),
