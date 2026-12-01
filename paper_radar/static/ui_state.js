@@ -17,6 +17,7 @@
   function sourceState(entry) {
     if(entry?.status==='limit_reached')return '成功 · 达到上限';
     if(entry?.status==='partial_failure')return '部分查询失败';
+    if (entry?.ok && number(entry.count)===0)return '查询完成 · 0 篇';
     if (entry?.ok) return entry.partial?'部分完成':entry.cache_state==='stale'?'缓存待更新':'查询完成';
     if (entry?.timed_out) return '请求超时';
     const key=String(entry?.error_code||entry?.code||'').toUpperCase();
@@ -26,6 +27,7 @@
   }
   function sourceAdvice(entry) {
     if(entry?.status==='limit_reached')return '已获取设定数量；若需全面覆盖，可提高单次上限并补检。';
+    if(entry?.ok && number(entry.count)===0)return '来源接口已正常响应，但没有返回匹配题录；可检查关键词、日期范围及该来源的检索限制。';
     if(entry?.ok)return entry?.partial||entry?.cache_state==='stale'?'还有数据待补检':'';
     const key=String(entry?.error_code||entry?.code||'').toUpperCase();
     if(/DNS/.test(key))return '检查网络 DNS 或更换网络';
@@ -57,7 +59,25 @@
     const added=number(discovery.new??result.new??0);
     const found=number(discovery.retrieved??result.retrieved??0);
     const pending=number(discovery.pending_backfill??result.pending_backfill??0);
+    const retrievalCounts=discovery.retrieval_counts||result.retrieval_counts||{};
     const counts={sources_ok:ok,sources_failed:failed,sources_partial:partial,sources_capped:capped,sources_total:rows.length,papers_found:found,papers_added:added,pending_backfill:pending};
+    function emptyDetail(){
+      const candidates=number(retrievalCounts.source_candidates);
+      const datePassed=number(retrievalCounts.date_passed);
+      const dateRemoved=number(retrievalCounts.date_removed);
+      const zoteroPassed=number(retrievalCounts.zotero_passed);
+      const zoteroRemoved=number(retrievalCounts.zotero_removed);
+      const relevant=number(retrievalCounts.relevance_passed);
+      if(Number.isInteger(retrievalCounts.source_candidates)&&candidates===0)
+        return `${ok}/${rows.length} 个来源完成，但没有返回可用题录。请展开“来源状态”和“检索诊断”，检查远端命中数量与来源请求结果。`;
+      if(Number.isInteger(retrievalCounts.date_passed)&&datePassed===0&&candidates>0)
+        return `来源返回 ${candidates} 条候选，但日期筛选后为 0 条（剔除 ${dateRemoved} 条）。可适当增加检索时间范围，并检查来源日期字段。`;
+      if(Number.isInteger(retrievalCounts.zotero_passed)&&zoteroPassed===0&&datePassed>0)
+        return `日期筛选后有 ${datePassed} 条，Zotero 重复排除后为 0 条（排除 ${zoteroRemoved} 条）。请检查当前 Zotero 收藏夹和排除设置。`;
+      if(Number.isInteger(retrievalCounts.relevance_passed)&&relevant===0&&zoteroPassed>0)
+        return `获取 ${zoteroPassed} 条候选，但全部未通过主题相关性筛选。请检查检索词是否过窄，或调整 AI 生成的关键词后重试。`;
+      return `${ok}/${rows.length} 个来源完成，但没有论文进入本轮结果。请展开来源状态、筛选数量和检索诊断，定位被排除的环节。`;
+    }
     if (['running','queued'].includes(state)) return {kind:'running',label:state==='queued'?'排队中':'正在执行',detail:'正在处理，请查看实时进度',...counts};
     if (state==='idle'||!run) return {kind:'idle',label:'尚未运行',detail:'',...counts};
     if (state==='failed'||state==='cancelled') return {kind:'failed',label:state==='cancelled'?'已取消':isSearch?'检索失败':mode==='synthesize'?'报告生成失败':mode==='analyze'?'PDF 分析失败':'任务失败',detail:rows.length?`${ok}/${rows.length} 个来源成功 · ${failed+partial} 个来源未完成`:(run?.error||'请查看运行记录'),...counts};
@@ -85,10 +105,11 @@
     }
     if (isSearch&&rows.length){
       if (!ok&&!partial) return {kind:'failed',label:'检索失败',detail:`0/${rows.length} 个来源成功 · 请检查连接`,...counts};
-      if(failed||partial||pending||state==='partial')return {kind:'partial',label:'部分完成',detail:`${ok}/${rows.length} 个来源完成 · 新增 ${added} 篇 · ${failed+partial} 个来源待补检`,...counts};
-      if(!found&&!added)return {kind:'empty',label:'未找到匹配论文',detail:`${ok}/${rows.length} 个来源完成 · 可调整关键词`,...counts};
+      if(failed||partial||pending||state==='partial')return {kind:'partial',label:'部分完成',detail:`${ok}/${rows.length} 个来源完成 · 新增 ${added} 篇 · ${failed+partial} 个来源待补检${!found&&!added?'；当前没有论文进入结果，请展开来源状态和筛选数量。':''}`,...counts};
+      if(!found&&!added)return {kind:'empty',label:'未找到匹配论文',detail:emptyDetail(),...counts};
       return {kind:'success',label:'检索完成',detail:`${ok}/${rows.length} 个来源完成 · 新增 ${added} 篇`,...counts};
     }
+    if(state==='empty')return {kind:'empty',label:'未找到匹配论文',detail:'本轮没有论文进入结果。请查看本次检索诊断和筛选数量。',...counts};
     if(isSearch)return {kind:'unknown',label:'任务已结束',detail:'未取得来源完成记录，请查看运行详情',...counts};
     return {kind:state==='partial'?'partial':'success',label:state==='partial'?'部分完成':'任务已完成',detail:'',...counts};
   }

@@ -13,13 +13,22 @@ HISTORY_FILE=APP_ROOT/'data'/'run_history.sqlite3'
 
 def record_run(topic_id: str, mode: str, state: str, *, result: dict | None = None,
                error: str = '', started_at: str = '', path: Path = HISTORY_FILE) -> None:
-    if not (state in ('success','failed','partial') and mode in ('search','search_all','scheduled','export')):
+    if not (state in ('success','failed','partial','empty') and mode in ('search','search_all','scheduled','export')):
         raise ValueError('运行记录的状态或模式无效。')
     path=Path(path)
     path.parent.mkdir(parents=True,exist_ok=True)
     # Keep only a bounded metadata digest; never persist model keys or paper text.
     res=dict(result or {})
     summary={k:res[k] for k in ('retrieved','new','selected','topics_succeeded','topics_failed') if k in res}
+    retrieval_counts=res.get('retrieval_counts')
+    if isinstance(retrieval_counts,dict):
+        allowed_counts={'source_candidates','date_passed','date_removed','cross_source_unique',
+            'duplicate_removed','zotero_passed','zotero_removed','relevance_passed',
+            'relevance_removed','rank_limit','rank_limit_removed','stored','new_added',
+            'report_selected','interest_adjusted'}
+        summary['retrieval_counts']={k:max(0,min(10000000,int(v)))
+            for k,v in retrieval_counts.items()
+            if k in allowed_counts and type(v) is int and v>=0}
     run_id=str(res.get('diagnostic_run_id',''))
     if re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{10}',run_id):
         summary['diagnostic_run_id']=run_id

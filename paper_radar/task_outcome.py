@@ -33,3 +33,20 @@ def retrieval_outcome(rows: list[dict] | None, *, found: int = 0, added: int = 0
             'sources_capped': sum(capped(s) for s in sources),
             'sources_failed': failed, 'papers_found': max(0, int(found)),
             'papers_added': max(0, int(added))}
+
+def search_terminal_state(summary: dict | None, *, agent_state: str = 'success') -> str:
+    """Map retrieval coverage and pipeline execution to an explicit task state.
+
+    An empty search is a valid completed operation with zero matches. Keeping it
+    separate from success and partial failure prevents the UI from showing an
+    ordinary green "completed" state for an empty paper library.
+    """
+    outcome = str((summary or {}).get('outcome') or 'unknown')
+    if outcome == 'failed' or agent_state == 'failed':
+        return 'failed'
+    if outcome in ('partial', 'unknown') or agent_state == 'partial':
+        return 'partial'
+    if outcome == 'empty':
+        return 'empty'
+    return 'success'
+
