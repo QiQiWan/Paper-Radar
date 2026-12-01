@@ -62,10 +62,17 @@ class OpenAlexSemanticSource:
             if exc.code == 'RATE_LIMIT':
                 raise RuntimeError('OpenAlex 语义请求被限流（HTTP 429）') from exc
             raise
+        from .supervisor import SourceBatch
         papers=[]
+        stats={'remote_hits':len(payload['results']),'date_rejected':0,'invalid_notes':0}
         for item in payload['results']:
-            if isinstance(item,dict) and (p:=parse_work(item)) and valid_recent_publication(
-                    p.published, now, int(config['lookback_days'])):
-                p.source='openalex_semantic'
-                papers.append(p)
-        return papers
+            p=parse_work(item) if isinstance(item,dict) else None
+            if p is None:
+                stats['invalid_notes']+=1
+                continue
+            if not valid_recent_publication(p.published, now, int(config['lookback_days'])):
+                stats['date_rejected']+=1
+                continue
+            p.source='openalex_semantic'
+            papers.append(p)
+        return SourceBatch(papers,stats=stats)

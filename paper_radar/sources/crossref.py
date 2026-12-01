@@ -59,6 +59,7 @@ class CrossrefSource:
                        f'from-pub-date:{start},until-pub-date:{window_end}')
         target=min(500,int(config['max_results']))
         results=[]
+        stats={'remote_hits':0,'invalid_notes':0}
         cursor='*'
         for _ in range(1+(target-1)//50):
             remaining=target-len(results)
@@ -93,13 +94,18 @@ class CrossrefSource:
                 if results:
                     from .supervisor import SourceBatch
                     logger('Crossref 部分检索页成功，后续请求未完成，保留现有论文并等待补检。')
-                    return SourceBatch(results[:target],partial=True,warning_code='SOURCE_PARTIAL')
+                    return SourceBatch(results[:target],partial=True,warning_code='SOURCE_PARTIAL',stats=stats)
                 raise
             message=(raw or {}).get('message',{})
             batch=message.get('items') or []
-            results.extend(p for item in batch if (p:=parse_item(item)))
+            stats['remote_hits']+=len(batch)
+            for item in batch:
+                paper=parse_item(item)
+                if paper:results.append(paper)
+                else:stats['invalid_notes']+=1
             next_cursor=message.get('next-cursor')
             if len(batch)<params['rows'] or not next_cursor or next_cursor==cursor:
                 break
             cursor=next_cursor
-        return results[:target]
+        from .supervisor import SourceBatch
+        return SourceBatch(results[:target],stats=stats)

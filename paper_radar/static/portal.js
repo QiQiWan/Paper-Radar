@@ -362,7 +362,8 @@
     $('homeJobBadge').textContent=job?.state==='running'?`正在处理：${stageLabels[job.stage]||'任务初始化'}`:
       job?.state==='queued'?`任务正在排队（第 ${job.queue_position||1} 位）`:
       job?.state==='failed'?'最近任务失败，请查看原因':
-      job?.state==='success'&&['partial','failed','unknown'].includes(UI.taskSummary(job).kind)?UI.taskSummary(job).label+' · '+UI.taskSummary(job).detail:
+      job?.state==='empty'?'本轮没有找到匹配论文':
+      job?.state==='success'&&['partial','failed','unknown','empty'].includes(UI.taskSummary(job).kind)?UI.taskSummary(job).label+' · '+UI.taskSummary(job).detail:
       job?.state==='success'?'最近一次任务已结束，可查看结果':'选择任务开始检索';
     $('homeJobBadge').dataset.state=job?.state||'idle';
   }
@@ -1388,13 +1389,13 @@
       $('researchStage').textContent=busy?`当前：${stageLabels[job.stage]||'排队中'}`:'';
       $('jobState').textContent=job.state==='queued'?`任务 #${job.id} 已排队（位置 ${job.queue_position||1}）`:
         job.state==='running'?`任务 #${job.id} 正在执行（第 ${job.attempts} 次）`:
-        job.state==='success'?`任务 #${job.id} · ${UI.taskSummary(job).label} · ${UI.taskSummary(job).detail}`:
+        ['success','empty'].includes(job.state)?`任务 #${job.id} · ${UI.taskSummary(job).label} · ${UI.taskSummary(job).detail}`:
         job.state==='failed'?`任务 #${job.id} 失败：${job.error||'请检查详情'}`:
         job.state==='cancelled'?`任务 #${job.id} 已取消`:'暂无运行任务';
       if(!displayedJobId||busy||displayedJobId===job.id)renderJobDetail(job);
       if(!busy && job.id && lastFinishedJob!==job.id){
         lastFinishedJob=job.id;
-        if(job.state==='success')await refreshPapers();
+        if(['success','empty'].includes(job.state))await refreshPapers();
         await Promise.all([refreshReports(),refreshDashboard()]);
       }
       if(!busy)await Promise.all([refreshJobHistory(),refreshQuota()]);

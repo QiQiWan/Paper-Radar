@@ -44,13 +44,16 @@ def build_query(config: dict, now: datetime | None = None) -> str:
 
 def parse_atom(data: bytes) -> list[Paper]:
     root = ET.fromstring(data)
+    entries=root.findall(f"{ATOM}entry")
     papers = []
-    for entry in root.findall(f"{ATOM}entry"):
+    invalid_notes=0
+    for entry in entries:
         def get(tag: str) -> str:
             return " ".join((entry.findtext(f"{ATOM}{tag}") or "").split())
         title, abstract = get("title"), get("summary")
         url = get("id")
         if not title or not url:
+            invalid_notes+=1
             continue
         ident = url.split("/abs/")[-1].split("?")[0]
         ident = re.sub(r"v\d+$", "", ident)
@@ -72,7 +75,8 @@ def parse_atom(data: bytes) -> list[Paper]:
             source="arxiv", doi=doi, is_oa=1,
             download_url=pdf_url or f"https://arxiv.org/pdf/{ident}",
         ))
-    return papers
+    from .supervisor import SourceBatch
+    return SourceBatch(papers,stats={'remote_hits':len(entries),'invalid_notes':invalid_notes})
 
 
 def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list[Paper]:
@@ -80,6 +84,7 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
     wall_budget = float(config.get('_source_wall_timeout_seconds',0) or 0)
     query = build_query(config, now)
     output = {}
+    stats={'remote_hits':0,'invalid_notes':0}
     page_size = min(100, config["max_results"])
     for start in range(0, config["max_results"], page_size):
         if start:
@@ -106,7 +111,7 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
                     if output:
                         from .supervisor import SourceBatch
                         return SourceBatch(list(output.values()), partial=True,
-                                           warning_code='SOURCE_PARTIAL')
+                                           warning_code='SOURCE_PARTIAL',stats=stats)
                     raise RuntimeError('arXiv 网络解析、证书或代理失败') from exc
                 if isinstance(exc, error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
                     raise RuntimeError(f"arXiv 拒绝查询（HTTP {exc.code}）") from None
@@ -115,6 +120,8 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
                 logger("arXiv 暂时无法访问，正在重试。")
                 time.sleep(1.2 * (attempt + 1))
         batch = parse_atom(raw)
+        stats['remote_hits']+=int(batch.stats.get('remote_hits',0))
+        stats['invalid_notes']+=int(batch.stats.get('invalid_notes',0))
         for paper in batch:
             output[paper.paper_id] = paper
         if len(batch) < min(page_size, config["max_results"] - start):
@@ -131,7 +138,7 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
         from .supervisor import SourceBatch
         def incomplete():
             logger('arXiv 主检索已完成，版本更新检查留待下一轮。')
-            return SourceBatch(list(output.values()), partial=True,warning_code='SOURCE_PARTIAL')
+            return SourceBatch(list(output.values()), partial=True,warning_code='SOURCE_PARTIAL',stats=stats)
         # An optional version request must never consume the remaining child
         # process budget and cause the successful main query to be discarded.
         # Allow 3.2 s for arXiv spacing, 2 s to connect, 1 s to serialize.
@@ -149,7 +156,10 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
             'Accept':'application/atom+xml'})
         try:
             with request.urlopen(req,timeout=version_timeout) as response:
-                for paper in parse_atom(response.read()):
+                watched_batch=parse_atom(response.read())
+                stats['remote_hits']+=int(watched_batch.stats.get('remote_hits',0))
+                stats['invalid_notes']+=int(watched_batch.stats.get('invalid_notes',0))
+                for paper in watched_batch:
                     # Prefer the more recent Atom update timestamp.
                     old=output.get(paper.paper_id)
                     if old is None or str(old.updated or '')<str(paper.updated or ''):
@@ -157,7 +167,8 @@ def fetch_arxiv(config: dict, logger=print, now: datetime | None = None) -> list
         except (error.HTTPError,error.URLError,TimeoutError,OSError,ET.ParseError):
             # Preserve the main query and leave the follow-up checkpoint pending.
             return incomplete()
-    return list(output.values())
+    from .supervisor import SourceBatch
+    return SourceBatch(list(output.values()),stats=stats)
 
 
 class ArxivSource:

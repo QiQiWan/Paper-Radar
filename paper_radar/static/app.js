@@ -1068,14 +1068,21 @@ function renderSourceDiagnostics(rows){
     row.appendChild(status);
     const info=document.createElement('small');
     let detail=`获取 ${entry.count||0} 篇 · ${entry.seconds||0} 秒`;
-    const remote=(entry.queries||[]).reduce((n,q)=>n+(q.stats?.remote_hits||0),0);
-    const removed=(entry.queries||[]).reduce((n,q)=>n+(q.stats?.date_rejected||0),0);
-    if(entry.name==='openreview'&&remote)detail+=` · 服务端返回 ${remote} 条，日期排除 ${removed} 条`;
+    const stats=(entry.queries||[]).reduce((total,q)=>{
+      const s=q.stats||{};
+      total.remote_hits+=Number(s.remote_hits||0);
+      total.date_rejected+=Number(s.date_rejected||0);
+      total.invalid_notes+=Number(s.invalid_notes||0);
+      return total;
+    },{remote_hits:0,date_rejected:0,invalid_notes:0});
+    if(stats.remote_hits)detail+=` · 远端命中 ${stats.remote_hits} 条`;
+    if(stats.invalid_notes)detail+=` · 题录格式无法识别 ${stats.invalid_notes} 条`;
+    if(stats.date_rejected)detail+=` · 来源日期筛除 ${stats.date_rejected} 条`;
     if(entry.rate_limit_remaining!==undefined)detail+=` · API 剩余额度 ${entry.rate_limit_remaining}`;
     if(entry.retry_after_seconds!==undefined)detail+=` · 建议等待 ${entry.retry_after_seconds} 秒`;
     info.textContent=detail;
     row.appendChild(info);
-    if(!entry.ok||entry.partial||entry.cache_state==='stale'){const advice=document.createElement('small');advice.className='source-next-action';advice.textContent=UI.sourceAdvice(entry);row.appendChild(advice)}
+    if(!entry.ok||entry.partial||entry.cache_state==='stale'||Number(entry.count||0)===0){const advice=document.createElement('small');advice.className='source-next-action';advice.textContent=UI.sourceAdvice(entry);if(advice.textContent)row.appendChild(advice)}
     target.appendChild(row);
   }
 }
@@ -1124,6 +1131,7 @@ function traceLine(event){
   if(event.removed!==undefined)parts.push(`排除 ${event.removed} 篇`);
   if(event.remote_hits!==undefined)parts.push(`远端命中 ${event.remote_hits} 条`);
   if(event.date_rejected!==undefined)parts.push(`日期排除 ${event.date_rejected} 条`);
+  if(event.invalid_notes!==undefined)parts.push(`无法解析 ${event.invalid_notes} 条`);
   if(event.retry_after_seconds!==undefined)parts.push(`建议等待 ${event.retry_after_seconds} 秒`);
   if(event.rate_limit_remaining!==undefined)parts.push(`剩余额度 ${event.rate_limit_remaining}`);
   if(event.rate_limit_scope)parts.push(`限流类别 ${event.rate_limit_scope}`);
@@ -1173,7 +1181,7 @@ function showTaskProgress(data){
   const last=data.last_run||{};
   lastTaskSnapshot=last;
   const result=UI.taskSummary(last);
-  const hasState=active||['success','failed','partial'].includes(last.state);
+  const hasState=active||['success','failed','partial','empty'].includes(last.state);
   const marker=taskMarker(last);
   const activeMarker=active?taskMarker(run||last):'';
   const newRunningTask=active&&(!taskDockWasRunning||taskDockAutoExpandedFor!==activeMarker);
@@ -1218,13 +1226,17 @@ async function loadTaskView(){
       empty.textContent='尚无任务记录。回到工作台启动一次检索即可。';target.appendChild(empty);return;}
     for(const run of runs){
       const row=document.createElement('div');row.className='local-task-row';
+      const summary=run.summary||{};
+      const display=UI.taskSummary({state:run.state,mode:run.mode,result:{
+        ...summary,source_results:summary.sources||[],retrieval_counts:summary.retrieval_counts||{}
+      }});
       const heading=document.createElement('strong');
       heading.textContent=(run.finished_at||run.started_at||'未知时间').slice(0,16).replace('T',' ')+
-        ' · '+(run.state==='success'?'已完成':run.state==='partial'?'部分完成':run.state==='failed'?'执行失败':run.state||'未知');
+        ' · '+(run.state==='failed'?'执行失败':display.label||run.state||'未知');
       row.appendChild(heading);
       const detail=document.createElement('p');detail.className='hint';
       detail.textContent=run.state==='failed'?(run.error||'未知异常'):
-        '发现 '+Number((run.summary||{}).retrieved||0)+' 篇 · 新增 '+Number((run.summary||{}).new||0)+' 篇';
+        (display.detail||('发现 '+Number(summary.retrieved||0)+' 篇 · 新增 '+Number(summary.new||0)+' 篇'));
       row.appendChild(detail);
       const id=String((run.summary||{}).diagnostic_run_id||'');
       if(/^\d{8}T\d{6}Z-[a-f0-9]{10}$/.test(id)){

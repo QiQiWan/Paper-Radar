@@ -188,7 +188,8 @@ def read_trace(root: Path, run_id: str | None = None, limit: int = 250) -> dict:
             rows.append(safe)
         except (ValueError, TypeError, json.JSONDecodeError):
             continue
-    errors = [x for x in rows if x['event'] in ('query_error', 'http_error', 'child_error')]
+    errors = [x for x in rows if x['event'] in ('query_error', 'http_error', 'child_error') or
+              (x['event']=='source_finish' and (x.get('ok') is False or x.get('partial') is True))]
     sources = {}
     stages = []
     for x in rows:

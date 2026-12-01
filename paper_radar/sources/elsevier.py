@@ -53,5 +53,16 @@ class ElsevierSource:
             raise RuntimeError(f'Elsevier Scopus 拒绝请求（HTTP {exc.code}），请确认 API Key、机构权限与 IP/VPN。') from None
         except (error.URLError, TimeoutError, OSError, ValueError):
             raise RuntimeError('Elsevier Scopus 检索失败，请检查网络和授权设置。') from None
-        entries=raw.get('search-results',{}).get('entry',[])
-        return [p for item in entries if (p:=parse_entry(item)) and (not p.published or p.published[:10]>=cutoff)]
+        from .supervisor import SourceBatch
+        entries=raw.get('search-results',{}).get('entry',[]) or []
+        papers=[]
+        stats={'remote_hits':len(entries),'date_rejected':0,'invalid_notes':0}
+        for item in entries:
+            p=parse_entry(item)
+            if p is None:
+                stats['invalid_notes']+=1
+            elif not p.published or p.published[:10]>=cutoff:
+                papers.append(p)
+            else:
+                stats['date_rejected']+=1
+        return SourceBatch(papers,stats=stats)

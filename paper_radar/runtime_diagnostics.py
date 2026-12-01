@@ -86,7 +86,10 @@ class RuntimeDiagnostics:
         if isinstance(status, int): row['status'] = status
         if duration_ms is not None: row['duration_ms'] = max(0, int(duration_ms))
         if task: row['task'] = str(task)[:48]
-        if isinstance(run_id,str) and re.fullmatch(r'[a-z0-9]{8,40}',run_id):row['run_id']=run_id
+        if isinstance(run_id,str) and (
+                re.fullmatch(r'[a-z0-9]{8,40}',run_id) or
+                re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{10}',run_id)):
+            row['run_id']=run_id
         if isinstance(stage,str) and re.fullmatch(r'[a-z0-9_]{2,48}',stage):row['stage']=stage
         if isinstance(counts,dict):
             safe={k:max(0,min(10000000,int(v))) for k,v in counts.items()
@@ -211,6 +214,33 @@ class RuntimeDiagnostics:
         except (sqlite3.Error,OSError,ValueError):
             return []
 
+    def retrieval_runs(self, *, limit=3) -> list[dict]:
+        """Read recent allowlisted retrieval traces for complete empty-search diagnosis.
+
+        Retrieval traces contain only source IDs, approved host names, HTTP status,
+        counters and stage names. Search terms, titles, URLs, credentials and paper
+        content are excluded by RetrievalTrace's schema.
+        """
+        folder=self.folder/'retrieval'
+        if folder.is_symlink() or not folder.is_dir():
+            return []
+        try:
+            entries=sorted((p for p in folder.glob('*.jsonl')
+                if re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{10}',p.stem)
+                and p.is_file() and not p.is_symlink()),
+                key=lambda p:p.name,reverse=True)[:max(1,min(5,int(limit)))]
+        except OSError:
+            return []
+        result=[]
+        from .sources.retrieval_trace import read_trace
+        for path in entries:
+            try:
+                trace=read_trace(self.folder.parent,path.stem,limit=600)
+                result.append(trace)
+            except (OSError,ValueError,TypeError):
+                continue
+        return result
+
     def export(self, *, include_task_logs=False) -> bytes:
         destination = BytesIO()
         with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -228,30 +258,48 @@ class RuntimeDiagnostics:
                         included.append('optional_task_logs/' + filename)
             overview=self.summary()
             batches=self.evidence_batches()
+            retrieval_runs=self.retrieval_runs(limit=3)
+            overview['search_runs']=[{k:run.get(k) for k in
+                ('run_id','event_count','error_count','sources','stages')}
+                for run in retrieval_runs]
             archive.writestr('evidence_batches.json',json.dumps(batches,ensure_ascii=False,indent=2))
+            archive.writestr('retrieval_runs.json',json.dumps(retrieval_runs,ensure_ascii=False,indent=2))
             archive.writestr('summary.json', json.dumps(overview,ensure_ascii=False,indent=2))
             archive.writestr('research_runs.json', json.dumps(overview.get('research_runs',[]),ensure_ascii=False,indent=2))
             guide=['# 运行诊断速览','',f'最近采样事件：{overview["sampled_events"]}',
                 f'请求失败数：{overview["requests_http_4xx_5xx"]}',
                 f'超过 5 秒的请求数：{overview["slow_requests_over_5s"]}',
+                f'最近文献检索任务数：{len(retrieval_runs)}',
                 f'记录到的研究分析任务数：{len(overview.get("research_runs",[]))}',
                 f'最近批量证据任务数：{len(batches)}','',
-                '## 研究分析诊断','']
+                '## 文献检索诊断','']
+            for run in retrieval_runs:
+                source_text='、'.join(
+                    f"{source.get('source','?')} {source.get('count',0)}篇"
+                    for source in run.get('sources',[])[:8]) or '无来源完成记录'
+                stage_text='、'.join(
+                    f"{stage.get('filter_stage','?')} {stage.get('count',0)}篇"
+                    for stage in run.get('stages',[])[:8]) or '无筛选阶段记录'
+                guide += [f'- 检索 {run.get("run_id","未知")}：{run.get("error_count",0)} 条错误；{source_text}；{stage_text}']
+            guide += ['', '## 研究分析诊断','']
             for item in overview.get('research_runs',[]):
                 guide += [f'- 任务 {item["run_id"]}：结果 {item["outcome_code"] or "尚未完成"}，模型 {item["model_code"] or "无记录"}，阶段 {len(item["stages"])}']
-            guide += ['', '此报告仅含阶段、耗时与计数；不包含研究问题、论文正文、API Key 或模型提示词。',
+            guide += ['', '空检索排查顺序：source_candidates=0 表示来源没有返回可用题录；date_passed=0 表示日期范围或日期字段筛除了全部题录；zotero_passed=0 表示结果均被 Zotero 重复规则排除；relevance_passed=0 表示题录未通过主题相关性筛选。',
+                      '此报告仅含来源、阶段、耗时与计数；不包含研究问题、检索词、论文标题、论文正文、API Key 或模型提示词。',
                       '如显示 PDF 证据为零，优先检查 PDF 下载、全文解析、证据确认任务。']
             archive.writestr('README_FIRST.md','\n'.join(guide)+'\n')
             archive.writestr('manifest.json', json.dumps({
                 'format': 'paper-radar-runtime-diagnostics-v1',
                 'created_utc': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                'included': included+['summary.json','research_runs.json','evidence_batches.json','README_FIRST.md'], 'task_logs_opted_in': bool(include_task_logs),
+                'included': included+['summary.json','research_runs.json','retrieval_runs.json','evidence_batches.json','README_FIRST.md'], 'task_logs_opted_in': bool(include_task_logs),
+                'diagnostic_schema_version': 2,
                 'sensitive_content': 'optional_task_logs may contain research topics; inspect before sharing',
                 'excluded': ['settings.json', 'API keys', 'cookies', 'PDF files', 'database', 'HTTP request bodies'],
             }, ensure_ascii=False, indent=2))
             archive.writestr('README.txt',
                 'Paper-Radar runtime diagnosis\n'
                 'Search runtime.jsonl for the request_id shown in the UI.\n'
+                'retrieval_runs.json contains the latest allowlisted search source, HTTP and filter-stage traces.\n'
                 'Entries contain route, status, exception class and stack frame locations, never request bodies.\n'
                 'If optional task logs were requested, READ THEM BEFORE SHARING; research topics may be present.\n')
         return destination.getvalue()

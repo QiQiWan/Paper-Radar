@@ -53,8 +53,16 @@ class SpringerSource:
         except (error.URLError, TimeoutError, OSError, ValueError):
             # Never return urllib exception details: Springer passes API Key in URL.
             raise RuntimeError('Springer API 请求失败，请检查网络、接口权限与 API Key。') from None
+        from .supervisor import SourceBatch
+        records=raw.get('records',[]) or []
         papers=[]
-        for record in raw.get('records',[]):
+        stats={'remote_hits':len(records),'date_rejected':0,'invalid_notes':0}
+        for record in records:
             p=parse_record(record)
-            if p and (not p.published or p.published[:10]>=from_date):papers.append(p)
-        return papers
+            if p is None:
+                stats['invalid_notes']+=1
+            elif not p.published or p.published[:10]>=from_date:
+                papers.append(p)
+            else:
+                stats['date_rejected']+=1
+        return SourceBatch(papers,stats=stats)

@@ -38,7 +38,7 @@ from .downloads import available_downloaders
 from .downloads.manager import download_selected, resolve_saved_file
 from .run_status import read_status, write_status
 from .progress import TaskProgress
-from .task_outcome import retrieval_outcome
+from .task_outcome import retrieval_outcome, search_terminal_state
 from .models import Paper
 from .local_triage import read_notes as local_read_notes, save_note as local_save_note
 from .local_triage import bulk_flags as local_bulk_flags, export_reading as local_export_reading
@@ -255,7 +255,7 @@ class Runtime:
             if bucket!=last_diagnostic['bucket'] or current_stage!=last_diagnostic['stage']:
                 last_diagnostic.update(bucket=bucket,stage=current_stage)
                 DIAGNOSTICS.record('task_progress',method='WORKER',task=mode,
-                    code='IN_PROGRESS',counts={
+                    code='IN_PROGRESS',run_id=trace.run_id if trace else '',counts={
                       'progress_percent':min(100,bucket*10),
                       'completed_items':max(0,int(value.get('current',0) or 0)),
                       'total_items':max(0,int(value.get('total',0) or 0))})
@@ -276,11 +276,17 @@ class Runtime:
                           'retrieval_summary':retrieval_outcome(result.get('source_results',[]),
                               found=result['retrieved'],added=result['new'])}
                 agent_state=result.get('agent_run',{}).get('state','success')
-                self.push(f"完成：检索 {result['retrieved']} 篇，新增 {result['new']} 篇，报告已更新。" +
-                          ('；部分辅助 Agent 执行失败，可在设置中检查。' if agent_state=='partial' else ''))
                 retrieval_state=output['retrieval_summary']['outcome']
-                history_state=('failed' if retrieval_state=='failed' else
-                    'partial' if retrieval_state in ('partial','unknown') or agent_state=='partial' else 'success')
+                history_state=search_terminal_state(output.get('retrieval_summary'),agent_state=agent_state)
+                if retrieval_state=='empty':
+                    self.push('本轮未找到匹配论文。请展开来源状态和筛选数量，检查远端命中及被筛除的环节。')
+                elif retrieval_state in ('partial','unknown') and result['retrieved']==0:
+                    self.push('部分来源未完成，且本轮没有论文进入结果。请展开来源状态和检索诊断，查看失败来源后重试。')
+                elif retrieval_state=='failed':
+                    self.push('本轮检索没有可用来源结果。请检查来源连接和检索诊断后重试。')
+                else:
+                    self.push(f"完成：检索 {result['retrieved']} 篇，新增 {result['new']} 篇，报告已更新。" +
+                              ('；部分辅助 Agent 执行失败，可在设置中检查。' if agent_state=='partial' else ''))
                 try:record_run(cfg['active_topic_id'],'search',history_state,
                     result={**result,'diagnostic_run_id':status['diagnostic_run_id']},
                     started_at=status['started_at'])
@@ -439,13 +445,12 @@ class Runtime:
                 (mode=='evidence_batch' and output.get('state')=='partial') or
                 (mode=='inquiry' and output.get('state')=='partial')) else 'success'
             if mode == 'search':
-                outcome = output.get('retrieval_summary',{}).get('outcome')
-                if outcome == 'failed':
-                    final_state = 'failed'
-                elif outcome in ('partial','unknown') and final_state == 'success':
-                    final_state = 'partial'
+                final_state = search_terminal_state(
+                    output.get('retrieval_summary'),
+                    agent_state=result.get('agent_run',{}).get('state','success'))
             terminal_state = final_state
             DIAGNOSTICS.record('task_completed', method='WORKER', task=mode, code=final_state,
+                run_id=trace.run_id if trace else '',
                 counts={k:v for k,v in output.items() if k in ('retrieved','new','downloaded','failed','indexed')
                         and type(v) in (int,bool)})
             write_status({**status,'state':final_state,'finished_at':datetime.now().astimezone().isoformat(timespec='seconds'), 'result':output, 'progress':dict(self.progress)})
@@ -453,7 +458,8 @@ class Runtime:
                 self.last_result = output
         except Exception as exc:
             error_id = DIAGNOSTICS.record('task_failed', severity='error',
-                     method='WORKER', code=getattr(exc,'code','TASK_FAILURE'), task=mode, error=exc)
+                     method='WORKER', code=getattr(exc,'code','TASK_FAILURE'), task=mode,
+                     run_id=trace.run_id if locals().get('trace') else '', error=exc)
             # Third-party API errors can contain credentials, prompts or PDF text.
             # Store and display a diagnosis, not the raw provider payload.
             is_model_task = mode in ('test_api','analyze_fulltext','analyze_experiments')

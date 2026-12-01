@@ -1,6 +1,6 @@
 {
   "baseline": "v1.45.4 + v1.45.5 reliability + v1.46.0 blind review",
-  "description": "v1.46.0: resumable, late-event-safe research briefs and local blind PDF review/auditing, root launch consolidation",
+  "description": "v1.52.5: explicit empty-search outcomes, source-level hit/parse counters and bundled retrieval traces",
   "required_paths": [
     ".github/ISSUE_TEMPLATE/bug_report.md",
     ".github/ISSUE_TEMPLATE/feature_request.md",
@@ -241,6 +241,7 @@
     "tests/test_v1460_blind_review.py",
     "tests/test_v15.py",
     "tests/test_v1524_dialogs_and_deepseek.py",
+    "tests/test_v1525_empty_search_diagnostics.py",
     "tests/test_v16_brand.py",
     "tests/test_v17_progress_preview.py",
     "tests/test_v18_http_integration.py",

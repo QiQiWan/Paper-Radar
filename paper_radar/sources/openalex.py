@@ -124,6 +124,8 @@ class OpenAlexSource:
         limit = min(int(config['max_results']), 100)
         cap=min(500,int(config['max_results']))
         results = {}
+        stats={'remote_hits':0,'invalid_notes':0}
+        from .supervisor import SourceBatch
         for idx, keyword in enumerate(keywords):
             if idx:
                 time.sleep(.5)
@@ -144,11 +146,13 @@ class OpenAlexSource:
                         from .supervisor import SourceBatch
                         logger('OpenAlex 部分检索页成功，后续请求未完成，保留现有论文并等待补检。')
                         return SourceBatch(list(results.values())[:config['max_results']],
-                                           partial=True,warning_code='SOURCE_PARTIAL')
+                                           partial=True,warning_code='SOURCE_PARTIAL',stats=stats)
                     raise
                 batch=(data or {}).get('results', [])
+                stats['remote_hits']+=len(batch)
                 for item in batch:
                     p = parse_work(item)
                     if p: results[p.paper_id] = p
+                    else: stats['invalid_notes']+=1
                 if len(batch)<params['per_page']:break
-        return list(results.values())[:config['max_results']]
+        return SourceBatch(list(results.values())[:config['max_results']],stats=stats)

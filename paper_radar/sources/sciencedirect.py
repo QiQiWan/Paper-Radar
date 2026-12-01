@@ -49,10 +49,14 @@ class ScienceDirectSource:
         results = payload.get('search-results',{})
         if not isinstance(results,dict):
             raise RuntimeError('ScienceDirect 返回的数据格式不正确。')
+        from .supervisor import SourceBatch
+        entries=results.get('entry',[]) or []
         out = []
-        for item in results.get('entry',[]) or []:
+        stats={'remote_hits':len(entries),'date_rejected':0,'invalid_notes':0}
+        for item in entries:
             parsed = parse_entry(item)
             if parsed is None:
+                stats['invalid_notes']+=1
                 continue
             parsed.paper_id = 'sciencedirect:'+parsed.paper_id.partition(':')[-1]
             parsed.source = 'sciencedirect'
@@ -61,4 +65,6 @@ class ScienceDirectSource:
             parsed.pdf_url = parsed.download_url = ''
             if not parsed.published or parsed.published[:10] >= cutoff:
                 out.append(parsed)
-        return out
+            else:
+                stats['date_rejected']+=1
+        return SourceBatch(out,stats=stats)
