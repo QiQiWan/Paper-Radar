@@ -137,3 +137,8 @@ def test_empty_search_state_and_reason_are_wired_to_task_dock():
     assert 'function emptyDetail()' in ui
     assert '日期筛选后为 0 条' in ui
     assert '未通过主题相关性筛选' in ui
+
+
+def test_public_source_diagnostic_cli_forces_utf8_on_windows():
+    source=(Path(__file__).resolve().parents[1]/'paper_radar'/'sources'/'diagnostics.py').read_text('utf-8')
+    assert "sys.stdout.reconfigure(encoding='utf-8',errors='backslashreplace')" in source

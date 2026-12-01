@@ -7,6 +7,7 @@ model credentials. Checks are initiated by a user action, not page polling.
 from __future__ import annotations
 
 from time import monotonic
+import sys
 from urllib import request, parse
 from .credentials import get_credential
 from urllib.error import HTTPError
@@ -105,6 +106,14 @@ def main(argv=None):
     parser.add_argument('--timeout',type=float,default=6)
     args=parser.parse_args(argv)
     data=probe_sources(args.sources,timeout=args.timeout)
+    # Windows runners and some redirected terminals default to cp1252/cp936.
+    # The diagnostic report contains localized status text, so force UTF-8
+    # before writing JSON to stdout or an Actions artifact.
+    if hasattr(sys.stdout,'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8',errors='backslashreplace')
+        except (OSError,ValueError):
+            pass
     print(json.dumps(data,ensure_ascii=False,indent=2))
     return 0 if any(r['ok'] for r in data['checks']) else 1
 
